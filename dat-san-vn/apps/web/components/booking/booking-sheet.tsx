@@ -2,7 +2,7 @@
 
 import { useAuth } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, Clock3, Wallet } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ export function BookingSheet({
   fieldId,
   fieldName,
   timeSlotId,
+  bookingDate,
   firstSlot,
   pricePerSlot,
 }: Readonly<{
@@ -30,6 +31,7 @@ export function BookingSheet({
   fieldId: string;
   fieldName: string;
   timeSlotId?: string;
+  bookingDate: string;
   firstSlot: string;
   pricePerSlot: number;
 }>) {
@@ -37,8 +39,43 @@ export function BookingSheet({
   const { getToken } = useAuth();
   const [open, setOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const idempotencyRef = useRef<{ payloadSignature: string; key: string } | null>(
+    null,
+  );
+  const payloadSignature = useMemo(
+    () =>
+      JSON.stringify({
+        fieldId,
+        timeSlotId: timeSlotId ?? null,
+        bookingDate,
+        selectedSlot: firstSlot,
+        note: null,
+      }),
+    [bookingDate, fieldId, firstSlot, timeSlotId],
+  );
+
+  useEffect(() => {
+    idempotencyRef.current = null;
+  }, [payloadSignature]);
+
+  function getIdempotencyKey() {
+    if (idempotencyRef.current?.payloadSignature === payloadSignature) {
+      return idempotencyRef.current.key;
+    }
+
+    const key =
+      globalThis.crypto?.randomUUID?.() ??
+      `booking-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    idempotencyRef.current = { payloadSignature, key };
+    return key;
+  }
 
   const handleBooking = async () => {
+    if (submittingRef.current) {
+      return;
+    }
+
     if (!timeSlotId) {
       toast({
         title: "Chưa có slot khả dụng",
@@ -48,6 +85,7 @@ export function BookingSheet({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -56,7 +94,11 @@ export function BookingSheet({
         throw new Error("Vui lòng đăng nhập để đặt sân");
       }
 
-      const booking = await createPlayerBooking(token, { fieldId, timeSlotId });
+      const booking = await createPlayerBooking(
+        token,
+        { fieldId, timeSlotId },
+        { idempotencyKey: getIdempotencyKey() },
+      );
 
       if (fieldId.includes("-field-")) {
         const [timeHour, timeMin] = firstSlot.split(":");
@@ -90,12 +132,20 @@ export function BookingSheet({
       router.push("/bookings");
       router.refresh();
     } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "Không thể tạo booking";
+      const isInProgressConflict =
+        errorMessage.includes("already in progress") ||
+        errorMessage.includes("đang được xử lý");
+
       toast({
-        title: "Lỗi",
-        description: error instanceof Error ? error.message : "Không thể tạo booking",
+        title: isInProgressConflict ? "Đang xử lý booking" : "Lỗi",
+        description: isInProgressConflict
+          ? "Yêu cầu đặt sân trước đó vẫn đang được xử lý. Vui lòng chờ vài giây rồi kiểm tra lịch đặt."
+          : errorMessage,
         variant: "destructive",
       });
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };

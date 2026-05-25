@@ -22,6 +22,7 @@ import {
   withOptimisticLock,
 } from '../common/optimistic-lock.guard.js';
 import type { AuthUser } from '../auth/interfaces/auth-user.interface.js';
+import { UploadStorageService } from '../upload/upload-storage.service.js';
 
 /**
  * Safely parse JSON strings or return the value if it's already an array.
@@ -49,6 +50,7 @@ export class VenueService {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly uploadStorageService: UploadStorageService,
     @Inject(CLERK_CLIENT) private readonly clerkClient: ClerkClient,
   ) {}
 
@@ -66,8 +68,8 @@ export class VenueService {
         city: dto.city,
         latitude: dto.latitude,
         longitude: dto.longitude,
-        images: dto.heroImage 
-          ? [dto.heroImage, ...(dto.gallery ?? [])] 
+        images: dto.heroImage
+          ? [dto.heroImage, ...(dto.gallery ?? [])]
           : (dto.images ?? []),
         amenities: dto.amenities ?? [],
         pricePerHour: dto.pricePerHour ?? null,
@@ -205,18 +207,21 @@ export class VenueService {
   }
 
   async update(id: string, userId: string, dto: UpdateVenueDto) {
-    await this.validateManagementAccess(id, userId);
+    await this.validateApprovedOwnershipForMutation(id, userId);
 
     const currentVenue = await this.prisma.venue.findUniqueOrThrow({
       where: { id },
-      select: { version: true },
+      select: { version: true, images: true },
     });
+
+    let nextImages: string[] | undefined;
 
     const venue = await withOptimisticLock(async () => {
       const { heroImage, gallery, ...restDto } = dto;
-      const images = heroImage 
-        ? [heroImage, ...(gallery ?? [])] 
+      const images = heroImage
+        ? [heroImage, ...(gallery ?? [])]
         : restDto.images;
+      nextImages = images;
 
       const result = await this.prisma.venue.updateMany({
         where: { id, version: currentVenue.version, deletedAt: null },
@@ -239,13 +244,17 @@ export class VenueService {
       });
     }, currentVenue.version);
 
+    if (nextImages) {
+      await this.cleanupRemovedVenueImages(currentVenue.images, nextImages, id);
+    }
+
     this.logger.log(`Venue updated: ${id} by user: ${userId}`);
     return success(venue, 'Venue updated successfully');
   }
 
   async remove(id: string, user: AuthUser) {
     if (user.role !== 'ADMIN') {
-      await this.validateManagementAccess(id, user.id);
+      await this.validateApprovedOwnershipForMutation(id, user.id);
     }
 
     const currentVenue = await this.prisma.venue.findUniqueOrThrow({
@@ -403,7 +412,7 @@ export class VenueService {
     return success(venues, 'Owned venues retrieved successfully');
   }
 
-  async validateManagementAccess(
+  async validateApprovedOwnershipForMutation(
     venueId: string,
     userId: string,
   ): Promise<void> {
@@ -420,11 +429,18 @@ export class VenueService {
       where: { userId_venueId: { userId, venueId } },
     });
 
-    if (!ownership || ownership.status === 'REJECTED') {
+    if (!ownership || ownership.status !== 'APPROVED') {
       throw new ForbiddenException(
         'You do not have permission to manage this venue',
       );
     }
+  }
+
+  async validateManagementAccess(
+    venueId: string,
+    userId: string,
+  ): Promise<void> {
+    return this.validateApprovedOwnershipForMutation(venueId, userId);
   }
 
   /**
@@ -449,6 +465,38 @@ export class VenueService {
       throw new ForbiddenException(
         'You are not an approved owner of this venue',
       );
+    }
+  }
+
+  private async cleanupRemovedVenueImages(
+    previousImages: string[],
+    nextImages: string[],
+    venueId: string,
+  ) {
+    const nextKeys = new Set(
+      nextImages
+        .map((url) => this.uploadStorageService.getKeyFromUrl(url))
+        .filter((key): key is string => Boolean(key)),
+    );
+    const removedKeys = [
+      ...new Set(
+        previousImages
+          .map((url) => this.uploadStorageService.getKeyFromUrl(url))
+          .filter((key): key is string => Boolean(key))
+          .filter((key) => !nextKeys.has(key)),
+      ),
+    ];
+
+    for (const key of removedKeys) {
+      try {
+        await this.uploadStorageService.deleteImage(key);
+      } catch (error) {
+        this.logger.warn(
+          `Venue image cleanup failed after venue update venueId=${venueId} key=${key}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     }
   }
 }

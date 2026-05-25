@@ -157,7 +157,11 @@ export async function getPlayerBookings(token: string) {
   return bookings.map(mapPlayerBooking);
 }
 
-export async function createPlayerBooking(token: string, data: CreatePlayerBookingInput) {
+export async function createPlayerBooking(
+  token: string,
+  data: CreatePlayerBookingInput,
+  options: { idempotencyKey?: string } = {},
+) {
   // Bỏ qua gọi API nếu đang dùng mock data (ID có dạng rs-field-1, v.v.)
   if (data.fieldId.includes("-field-")) {
     return new Promise<RawPlayerBooking>((resolve) => {
@@ -182,6 +186,9 @@ export async function createPlayerBooking(token: string, data: CreatePlayerBooki
     token,
     method: "POST",
     body: data,
+    headers: options.idempotencyKey
+      ? { "Idempotency-Key": options.idempotencyKey }
+      : undefined,
   });
 }
 

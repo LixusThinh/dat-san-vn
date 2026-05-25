@@ -4,16 +4,28 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
-import { BookingStatus, PaymentStatus, UserRole } from '@prisma/client';
+import {
+  BookingStatus,
+  PaymentMethod,
+  PaymentStatus,
+  UserRole,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CancelBookingDto, CreateBookingDto } from './dto/index.js';
 import { success } from '../common/helpers/api-response.helper.js';
 import { BookingExpirationService } from '../queues/booking-expiration/booking-expiration.service.js';
+import { BookingIdempotencyService } from './booking-idempotency.service.js';
 import {
   assertOptimisticUpdate,
   withOptimisticLock,
 } from '../common/optimistic-lock.guard.js';
+import {
+  getVietnamDayRange,
+  getVietnamDayRangeFromDateString,
+  type VietnamDayRange,
+} from '../common/helpers/vietnam-day-range.helper.js';
 
 interface ManagedBookingFilters {
   status?: string;
@@ -27,9 +39,63 @@ export class BookingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly bookingExpirationService: BookingExpirationService,
+    private readonly bookingIdempotencyService: BookingIdempotencyService,
   ) {}
 
-  async createBooking(userId: string, dto: CreateBookingDto) {
+  async createBooking(
+    userId: string,
+    dto: CreateBookingDto,
+    idempotencyKey?: string,
+  ) {
+    const isWalkIn = dto.isWalkIn === true;
+
+    if (isWalkIn) {
+      return this.createBookingOnce(userId, dto);
+    }
+
+    const idempotency = await this.bookingIdempotencyService.startOrGet(
+      userId,
+      dto,
+      idempotencyKey,
+    );
+
+    if (idempotency.type === 'succeeded') {
+      return idempotency.response;
+    }
+
+    if (idempotency.type === 'payload_conflict') {
+      throw new ConflictException(
+        'Idempotency-Key was already used with a different booking payload',
+      );
+    }
+
+    if (idempotency.type === 'in_progress') {
+      throw new ConflictException(
+        'A booking request with this idempotency key is already in progress',
+      );
+    }
+
+    if (idempotency.type === 'unavailable') {
+      return this.createBookingOnce(userId, dto);
+    }
+
+    try {
+      const response = await this.createBookingOnce(userId, dto);
+      await this.bookingIdempotencyService.saveSuccess(
+        idempotency.context,
+        response,
+      );
+
+      return response;
+    } catch (error) {
+      await this.bookingIdempotencyService.clear(idempotency.context);
+      throw error;
+    }
+  }
+
+  private async createBookingOnce(userId: string, dto: CreateBookingDto) {
+    const isWalkIn = dto.isWalkIn === true;
+
     // 1. Validate slot availability
     const slot = await this.prisma.venueSlot.findUnique({
       where: { id: dto.timeSlotId },
@@ -58,7 +124,10 @@ export class BookingService {
       // Re-verify strictly with update status assert
       const updatedSlot = await tx.venueSlot.updateMany({
         where: { id: slot.id, status: 'AVAILABLE' },
-        data: { status: 'LOCKED', version: { increment: 1 } },
+        data: {
+          status: isWalkIn ? 'BOOKED' : 'LOCKED',
+          version: { increment: 1 },
+        },
       });
 
       if (updatedSlot.count === 0) {
@@ -72,7 +141,7 @@ export class BookingService {
         data: {
           userId,
           venueId,
-          status: 'PENDING',
+          status: isWalkIn ? BookingStatus.CONFIRMED : BookingStatus.PENDING,
           totalPrice,
           note: dto.note,
           bookingSlots: {
@@ -83,13 +152,28 @@ export class BookingService {
         },
       });
 
+      if (isWalkIn) {
+        await tx.payment.create({
+          data: {
+            bookingId: newBooking.id,
+            userId,
+            amount: totalPrice,
+            method: PaymentMethod.CASH,
+            status: PaymentStatus.PAID,
+            paidAt: new Date(),
+          },
+        });
+      }
+
       return newBooking;
     });
 
     this.logger.log(`Booking created: ${booking.id} by user: ${userId}`);
 
-    // Phase 5: Hook into Booking Flow
-    await this.bookingExpirationService.addExpirationJob(booking.id);
+    if (!isWalkIn) {
+      // Phase 5: Hook into Booking Flow
+      await this.bookingExpirationService.addExpirationJob(booking.id);
+    }
 
     return success(booking, 'Booking created successfully', 201);
   }
@@ -344,12 +428,15 @@ export class BookingService {
       where.status = normalizedStatus;
     }
 
-    const normalizedDate = this.parseDateFilter(filters.date);
-    if (normalizedDate) {
+    const vietnamDateRange = this.parseDateFilter(filters.date);
+    if (vietnamDateRange) {
       where.bookingSlots = {
         some: {
           venueSlot: {
-            date: normalizedDate,
+            date: {
+              gte: vietnamDateRange.startUtc,
+              lt: vietnamDateRange.endUtc,
+            },
           },
         },
       };
@@ -413,17 +500,18 @@ export class BookingService {
     return success(bookings, 'Managed bookings retrieved successfully');
   }
 
-  private parseDateFilter(date?: string) {
+  private parseDateFilter(date?: string): VietnamDayRange | null {
     if (!date) return null;
 
-    const normalized = date === 'today' ? new Date() : new Date(date);
-
-    if (Number.isNaN(normalized.getTime())) {
+    try {
+      // Booking date filters are Vietnam business calendar days. Avoid
+      // server-local date parsing because production may run in UTC.
+      return date === 'today'
+        ? getVietnamDayRange()
+        : getVietnamDayRangeFromDateString(date);
+    } catch {
       throw new BadRequestException('Invalid booking date filter');
     }
-
-    normalized.setHours(0, 0, 0, 0);
-    return normalized;
   }
 
   private getBookingStartDate(

@@ -41,16 +41,16 @@ export class CreateVenueDto {
 
   @IsOptional()
   @IsNumber()
-  latitude?: number;
+  latitude?: number | null;
 
   @IsOptional()
   @IsNumber()
-  longitude?: number;
+  longitude?: number | null;
 
   @IsOptional()
   @IsNumber()
   @Min(0)
-  pricePerHour?: number;
+  pricePerHour?: number | null;
 
   @IsOptional()
   @IsArray()

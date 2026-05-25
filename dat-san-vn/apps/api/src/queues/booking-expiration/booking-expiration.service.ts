@@ -1,19 +1,50 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 
 @Injectable()
-export class BookingExpirationService {
+export class BookingExpirationService implements OnModuleInit {
   private readonly logger = new Logger(BookingExpirationService.name);
   private readonly delayMs: number;
+  private readonly isProduction: boolean;
 
   constructor(
     @InjectQueue('booking-expiration') private readonly bookingQueue: Queue,
     private readonly configService: ConfigService,
   ) {
-    const minutes = this.configService.get<number>('BOOKING_EXPIRATION_MINUTES', 15);
+    const minutes = this.configService.get<number>(
+      'BOOKING_EXPIRATION_MINUTES',
+      15,
+    );
     this.delayMs = minutes * 60 * 1000;
+    this.isProduction =
+      this.configService.get<string>('NODE_ENV') === 'production';
+
+    this.bookingQueue.on('error', (error) => {
+      this.logger.error(
+        `BullMQ Redis connection error; booking expiration jobs are not reliable: ${error.message}`,
+      );
+    });
+  }
+
+  async onModuleInit() {
+    try {
+      const client = await this.bookingQueue.client;
+      await client.ping();
+      this.logger.log(
+        'BullMQ Redis connection ready for booking expiration jobs',
+      );
+    } catch (error) {
+      this.logger.error(
+        'BullMQ Redis connection failed at startup; booking expiration jobs are not reliable',
+        error instanceof Error ? error.stack : String(error),
+      );
+
+      if (this.isProduction) {
+        throw error;
+      }
+    }
   }
 
   async addExpirationJob(bookingId: string): Promise<void> {
@@ -21,14 +52,19 @@ export class BookingExpirationService {
       await this.bookingQueue.add(
         'expire-booking',
         { bookingId },
-        { 
-          jobId: bookingId, // Idempotent 
+        {
+          jobId: bookingId, // Idempotent
           delay: this.delayMs,
-        }
+        },
       );
-      this.logger.log(`Added booking expiration job for bookingId: ${bookingId} (delay: ${this.delayMs}ms)`);
+      this.logger.log(
+        `Added booking expiration job for bookingId: ${bookingId} (delay: ${this.delayMs}ms)`,
+      );
     } catch (error) {
-      this.logger.error(`Failed to add expiration job for bookingId: ${bookingId}`, error);
+      this.logger.error(
+        `Failed to add expiration job for bookingId: ${bookingId}`,
+        error,
+      );
     }
   }
 }

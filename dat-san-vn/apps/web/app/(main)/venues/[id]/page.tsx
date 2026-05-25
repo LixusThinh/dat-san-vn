@@ -137,6 +137,7 @@ export default async function VenueDetailPage({ params }: VenueDetailPageProps) 
                   fieldId={firstField.id}
                   fieldName={firstField.name}
                   timeSlotId={firstBookableSlot.id}
+                  bookingDate={today}
                   firstSlot={firstBookableSlot.label}
                   pricePerSlot={bookingPrice}
                 />

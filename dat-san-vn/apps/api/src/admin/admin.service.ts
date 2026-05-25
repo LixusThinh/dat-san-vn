@@ -22,6 +22,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UserRole } from '@prisma/client';
 import { success } from '../common/helpers/api-response.helper.js';
+import { getVietnamDayRange } from '../common/helpers/vietnam-day-range.helper.js';
 
 @Injectable()
 export class AdminService {
@@ -32,10 +33,7 @@ export class AdminService {
   // ── Stats ──────────────────────────────────────────────────
 
   async getStats() {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    const { startUtc, endUtc } = getVietnamDayRange();
 
     const [
       totalUsers,
@@ -52,7 +50,7 @@ export class AdminService {
       }),
       this.prisma.booking.count({
         where: {
-          createdAt: { gte: todayStart, lte: todayEnd },
+          createdAt: { gte: startUtc, lt: endUtc },
         },
       }),
     ]);

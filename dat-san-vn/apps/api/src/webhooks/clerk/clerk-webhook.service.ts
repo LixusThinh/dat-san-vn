@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Webhook } from 'svix';
 import { UserService } from '../../user/user.service.js';
@@ -23,8 +23,8 @@ import {
  *  - User sync operations are delegated to UserService (single source of truth)
  *
  * Design decisions:
- *  - verifySignature() throws on invalid; controller catches and returns 200
- *    (Clerk retries on non-2xx, so we must swallow errors at controller level)
+ *  - verifySignature() throws on invalid; controller rejects invalid requests
+ *    before any state changes
  *  - user.deleted is a SOFT delete — keeps DB row for FK integrity
  *  - Role is never overwritten on update (managed by our own admin flows)
  *
@@ -181,9 +181,9 @@ export class ClerkWebhookService {
     if (!this.hasPrimaryEmail(data)) {
       this.logger.warn(
         `[user.created] No primary email for clerkId=${data.id}. ` +
-        'User cannot be created without an email. Skipping.',
+        'User cannot be created without an email.',
       );
-      return;
+      throw new BadRequestException('Clerk user is missing a primary email');
     }
 
     try {
@@ -196,7 +196,7 @@ export class ClerkWebhookService {
         `[user.created] Failed to sync clerkId=${data.id}`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw error; // Re-throw → controller logs but still returns HTTP 200
+      throw error;
     }
   }
 

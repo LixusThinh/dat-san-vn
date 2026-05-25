@@ -5,6 +5,7 @@ import {
   Patch,
   Param,
   Body,
+  Headers,
   Query,
   ParseUUIDPipe,
   UseGuards,
@@ -30,8 +31,19 @@ export class BookingController {
   @Post()
   @Roles(UserRole.PLAYER, UserRole.ADMIN, UserRole.OWNER)
   @HttpCode(HttpStatus.CREATED)
-  create(@Body() dto: CreateBookingDto, @CurrentUser() user: AuthUser) {
-    return this.bookingService.createBooking(user.id, dto);
+  create(
+    @Body() dto: CreateBookingDto,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.bookingService.createBooking(
+      user.id,
+      {
+        ...dto,
+        isWalkIn: false,
+      },
+      idempotencyKey,
+    );
   }
 
   @Get('me')

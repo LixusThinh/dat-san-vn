@@ -18,6 +18,8 @@ async function bootstrap() {
     rawBody: true,
   });
 
+  app.enableShutdownHooks();
+
   const logger = new Logger('Bootstrap');
 
   // ── Global pipes ────────────────────────────────────────────────────────────

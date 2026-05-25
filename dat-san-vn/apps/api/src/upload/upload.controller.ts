@@ -1,6 +1,6 @@
 // ============================================================
 // DatSanVN — UploadController
-// Handles image file uploads via Multer disk storage
+// Handles image file uploads via Multer memory storage
 // ============================================================
 
 import {
@@ -12,71 +12,73 @@ import {
   BadRequestException,
   ParseFilePipe,
   MaxFileSizeValidator,
-  FileTypeValidator,
+  Logger,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join } from 'path';
+import { memoryStorage } from 'multer';
+import { fileTypeFromBuffer } from 'file-type';
 import { ClerkAuthGuard } from '../auth/guards/clerk-auth.guard.js';
 import { RolesGuard } from '../common/guards/roles.guard.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { UserRole } from '@prisma/client';
+import { UploadStorageService } from './upload-storage.service.js';
 
 /**
  * Max file size: 5 MB
  */
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
-/**
- * Allowed image MIME types.
- */
-const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const ALLOWED_IMAGE_TYPES = new Map<string, string>([
+  ['image/jpeg', 'jpg'],
+  ['image/png', 'png'],
+  ['image/webp', 'webp'],
+]);
 
 @Controller('upload')
 @UseGuards(ClerkAuthGuard, RolesGuard)
 export class UploadController {
+  private readonly logger = new Logger(UploadController.name);
+
+  constructor(private readonly uploadStorageService: UploadStorageService) {}
+
   @Post()
   @Roles(UserRole.OWNER, UserRole.ADMIN)
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: diskStorage({
-        destination: join(process.cwd(), 'uploads'),
-        filename: (_req, file, cb) => {
-          const ext = extname(file.originalname).toLowerCase();
-          const uniqueName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
-          cb(null, uniqueName);
-        },
-      }),
-      fileFilter: (_req, file, cb) => {
-        console.log("originalname:", file.originalname);
-        console.log("mimetype:", file.mimetype);
-        console.log("size:", file.size);
-        if (!ALLOWED_MIME_TYPES.includes(file.mimetype)) {
-          return cb(
-            new BadRequestException(
-              `Loại file không hợp lệ: ${file.mimetype}. Chỉ chấp nhận JPEG, PNG, WebP.`,
-            ),
-            false,
-          );
-        }
-        cb(null, true);
-      },
+      storage: memoryStorage(),
       limits: { fileSize: MAX_FILE_SIZE },
     }),
   )
-  uploadFile(
+  async uploadFile(
     @UploadedFile(
       new ParseFilePipe({
-        validators: [
-          new MaxFileSizeValidator({ maxSize: MAX_FILE_SIZE }),
-        ],
+        validators: [new MaxFileSizeValidator({ maxSize: MAX_FILE_SIZE })],
       }),
     )
     file: Express.Multer.File,
   ) {
-    const baseUrl = process.env.API_BASE_URL ?? 'http://localhost:3000';
-    const url = `${baseUrl}/uploads/${file.filename}`;
+    if (!file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException('File upload không hợp lệ.');
+    }
 
-    return { url };
+    const detected = await fileTypeFromBuffer(file.buffer);
+    const extension = detected
+      ? ALLOWED_IMAGE_TYPES.get(detected.mime)
+      : undefined;
+
+    if (!extension) {
+      this.logger.warn(
+        `[upload] Rejected file originalName=${file.originalname} declaredMime=${file.mimetype} detectedMime=${detected?.mime ?? 'unknown'}`,
+      );
+      throw new BadRequestException(
+        'Loại file không hợp lệ. Chỉ chấp nhận JPG, PNG, WebP.',
+      );
+    }
+
+    return this.uploadStorageService.uploadImage(
+      file.buffer,
+      detected!.mime,
+      extension,
+    );
   }
 }

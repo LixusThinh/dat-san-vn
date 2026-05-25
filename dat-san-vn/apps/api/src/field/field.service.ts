@@ -17,6 +17,10 @@ import {
   assertOptimisticUpdate,
   withOptimisticLock,
 } from '../common/optimistic-lock.guard.js';
+import {
+  getVietnamDayRange,
+  getVietnamDayRangeFromDateString,
+} from '../common/helpers/vietnam-day-range.helper.js';
 
 @Injectable()
 export class FieldService {
@@ -28,7 +32,10 @@ export class FieldService {
   ) {}
 
   async create(venueId: string, userId: string, dto: CreateFieldDto) {
-    await this.venueService.validateManagementAccess(venueId, userId);
+    await this.venueService.validateApprovedOwnershipForMutation(
+      venueId,
+      userId,
+    );
 
     const field = await this.prisma.field.create({
       data: {
@@ -90,7 +97,10 @@ export class FieldService {
 
   async update(id: string, userId: string, dto: UpdateFieldDto) {
     const field = await this.getFieldOrFail(id);
-    await this.venueService.validateManagementAccess(field.venueId, userId);
+    await this.venueService.validateApprovedOwnershipForMutation(
+      field.venueId,
+      userId,
+    );
 
     const updated = await withOptimisticLock(async () => {
       const result = await this.prisma.field.updateMany({
@@ -110,7 +120,10 @@ export class FieldService {
 
   async remove(id: string, userId: string) {
     const field = await this.getFieldOrFail(id);
-    await this.venueService.validateManagementAccess(field.venueId, userId);
+    await this.venueService.validateApprovedOwnershipForMutation(
+      field.venueId,
+      userId,
+    );
 
     await withOptimisticLock(async () => {
       const result = await this.prisma.field.updateMany({
@@ -128,22 +141,25 @@ export class FieldService {
   async getAvailableSlots(fieldId: string, dateStr: string) {
     const field = await this.getFieldOrFail(fieldId);
 
-    let dateQuery: Date;
-    if (dateStr) {
-      dateQuery = new Date(dateStr);
-      if (isNaN(dateQuery.getTime())) {
-        throw new BadRequestException('Invalid date format');
-      }
-    } else {
-      // Default to today
-      dateQuery = new Date();
-      dateQuery.setHours(0, 0, 0, 0);
+    let dateRange;
+
+    try {
+      // Slot availability is shown by Vietnam business calendar day. Avoid
+      // server-local Date parsing because production may run in UTC.
+      dateRange = dateStr
+        ? getVietnamDayRangeFromDateString(dateStr)
+        : getVietnamDayRange();
+    } catch {
+      throw new BadRequestException('Invalid date format');
     }
 
     const slots = await this.prisma.venueSlot.findMany({
       where: {
         fieldId,
-        date: dateQuery,
+        date: {
+          gte: dateRange.startUtc,
+          lt: dateRange.endUtc,
+        },
         status: 'AVAILABLE',
       },
       orderBy: { startTime: 'asc' },

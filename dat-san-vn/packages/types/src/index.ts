@@ -88,9 +88,9 @@ export interface CreateVenuePayload {
   address: string;
   district: string;
   city: string;
-  latitude?: number;
-  longitude?: number;
-  pricePerHour?: number;
+  latitude?: number | null;
+  longitude?: number | null;
+  pricePerHour?: number | null;
   images?: string[];
   heroImage?: string;
   gallery?: string[];

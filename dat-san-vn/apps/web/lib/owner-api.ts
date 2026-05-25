@@ -69,7 +69,11 @@ interface RawOwnerVenue {
   address: string;
   district: string;
   city: string;
+  latitude?: number | null;
+  longitude?: number | null;
   isActive: boolean;
+  images?: string[];
+  amenities?: string[];
   pricePerHour?: number | string | null;
   fields: Array<{
     id: string;
@@ -136,8 +140,12 @@ export interface OwnerVenue {
   address: string;
   district: string;
   city: string;
+  latitude: number | null;
+  longitude: number | null;
   isActive: boolean;
   pricePerHour: number | null;
+  images: string[];
+  amenities: string[];
   ownerStatus: VenueOwnerStatus;
   fields: Array<{
     id: string;
@@ -253,8 +261,12 @@ function mapOwnerVenue(venue: RawOwnerVenue): OwnerVenue {
     address: venue.address,
     district: venue.district,
     city: venue.city,
+    latitude: venue.latitude ?? null,
+    longitude: venue.longitude ?? null,
     isActive: venue.isActive,
     pricePerHour: venue.pricePerHour != null ? Number(venue.pricePerHour) : null,
+    images: Array.isArray(venue.images) ? venue.images : [],
+    amenities: Array.isArray(venue.amenities) ? venue.amenities : [],
     ownerStatus: venue.owners?.[0]?.status ?? "PENDING",
     fields: venue.fields.map((field) => ({
       id: field.id,

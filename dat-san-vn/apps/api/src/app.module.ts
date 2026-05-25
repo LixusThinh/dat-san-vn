@@ -18,6 +18,29 @@ import { ReviewModule } from './review/review.module';
 import { StaffModule } from './staff/staff.module.js';
 import { UploadModule } from './upload/upload.module.js';
 
+const uploadStorageDriver =
+  process.env.UPLOAD_STORAGE_DRIVER ??
+  (process.env.NODE_ENV === 'production' ? 'supabase' : 'local');
+const localUploadStaticModules =
+  process.env.NODE_ENV !== 'production' && uploadStorageDriver === 'local'
+    ? [
+        ServeStaticModule.forRoot({
+          rootPath: join(process.cwd(), 'uploads'),
+          serveRoot: '/uploads',
+          serveStaticOptions: {
+            index: false,
+            setHeaders: (res) => {
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader(
+                'Content-Security-Policy',
+                "default-src 'none'; script-src 'none'",
+              );
+            },
+          },
+        }),
+      ]
+    : [];
+
 /**
  * AppModule — root module.
  *
@@ -54,12 +77,8 @@ import { UploadModule } from './upload/upload.module.js';
       load: [clerkConfig],
     }),
 
-    // Serve uploaded images at /uploads/*
-    ServeStaticModule.forRoot({
-      rootPath: join(process.cwd(), 'uploads'),
-      serveRoot: '/uploads',
-      serveStaticOptions: { index: false },
-    }),
+    // Serve local upload files only for explicit development local storage.
+    ...localUploadStaticModules,
 
     // Global Prisma client — PrismaService injectable in any module
     PrismaModule,

@@ -43,6 +43,15 @@ function toMultiValueList(value: string) {
     .filter(Boolean);
 }
 
+function uniqueImageUrls(urls: string[]) {
+  return [...new Set(urls.map((url) => url.trim()).filter(Boolean))];
+}
+
+function optionalNumber(value: string, fallback: undefined | null) {
+  const normalized = value.trim();
+  return normalized ? Number(normalized) : fallback;
+}
+
 /* ── Shared input styling for focus/transition ─────────────────── */
 const inputClassName =
   "transition-all duration-200 focus:ring-2 focus:ring-emerald-400/40 focus:border-emerald-500 hover:border-slate-300";
@@ -80,29 +89,29 @@ export function VenueForm({
       address: venue?.address ?? "",
       district: venue?.district ?? "",
       city: venue?.city ?? "",
-      latitude: "",
-      longitude: "",
+      latitude: venue?.latitude != null ? String(venue.latitude) : "",
+      longitude: venue?.longitude != null ? String(venue.longitude) : "",
       pricePerHour: venue?.pricePerHour != null ? String(venue.pricePerHour) : "",
-      amenities: "",
+      amenities: venue?.amenities?.join("\n") ?? "",
     });
-    // Reset images when editing a different venue
-    // Note: venue data from the list may not include images; they would
-    // need to be fetched from the detail endpoint for a full edit flow.
-    setImages([]);
+    setImages(uniqueImageUrls(venue?.images ?? []));
   }, [form, venue]);
 
   const handleSubmit = form.handleSubmit(async (values) => {
+    const finalImages = uniqueImageUrls(images);
+    const emptyOptionalValue = venue ? null : undefined;
     const payload = {
       name: values.name.trim(),
-      description: values.description.trim() || undefined,
+      description: values.description.trim() || (venue ? "" : undefined),
       address: values.address.trim(),
       district: values.district.trim(),
       city: values.city.trim(),
-      latitude: values.latitude ? Number(values.latitude) : undefined,
-      longitude: values.longitude ? Number(values.longitude) : undefined,
-      pricePerHour: values.pricePerHour ? Number(values.pricePerHour) : undefined,
-      heroImage: images[0] || "",
-      gallery: images.slice(1),
+      latitude: optionalNumber(values.latitude, emptyOptionalValue),
+      longitude: optionalNumber(values.longitude, emptyOptionalValue),
+      pricePerHour: optionalNumber(values.pricePerHour, emptyOptionalValue),
+      images: finalImages,
+      heroImage: finalImages[0] || "",
+      gallery: finalImages.slice(1),
       amenities: toMultiValueList(values.amenities),
     } satisfies CreateVenuePayload;
 

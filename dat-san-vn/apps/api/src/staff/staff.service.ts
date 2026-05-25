@@ -4,9 +4,11 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { BookingStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InviteStaffDto } from './dto/invite-staff.dto.js';
 import { UpdateStaffDto } from './dto/update-staff.dto.js';
+import { getVietnamDayRange } from '../common/helpers/vietnam-day-range.helper.js';
 
 @Injectable()
 export class StaffService {
@@ -113,32 +115,32 @@ export class StaffService {
   // STAFF xem doanh thu trong ca (chỉ ngày hôm nay, theo venue)
   // Tính từ các booking CONFIRMED/COMPLETED của venue trong ngày
   async getShiftRevenue(venueId: string) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    const { date, startUtc, endUtc } = getVietnamDayRange();
 
-    const bookings = await this.prisma.booking.findMany({
-      where: {
-        venueId,
-        status: { in: ['CONFIRMED', 'COMPLETED'] },
-        createdAt: { gte: today, lt: tomorrow },
-      },
-      include: {
-        payment: { select: { method: true, status: true, amount: true } },
-      },
-    });
+    const where: Prisma.BookingWhereInput = {
+      venueId,
+      status: { in: [BookingStatus.CONFIRMED, BookingStatus.COMPLETED] },
+      createdAt: { gte: startUtc, lt: endUtc },
+    };
 
-    const total = bookings.reduce(
-      (sum, b) => sum + Number(b.totalPrice),
-      0,
-    );
+    const [bookings, revenue] = await Promise.all([
+      this.prisma.booking.findMany({
+        where,
+        include: {
+          payment: { select: { method: true, status: true, amount: true } },
+        },
+      }),
+      this.prisma.booking.aggregate({
+        where,
+        _sum: { totalPrice: true },
+      }),
+    ]);
 
     return {
-      date: today.toISOString().split('T')[0],
+      date,
       venueId,
       totalBookings: bookings.length,
-      totalRevenue: total,
+      totalRevenue: Number(revenue._sum?.totalPrice ?? 0),
       bookings: bookings.map((b) => ({
         id: b.id,
         status: b.status,

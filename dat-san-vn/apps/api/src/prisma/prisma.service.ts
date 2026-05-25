@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import type { PoolConfig } from 'pg';
 
 // Cache PrismaClient trên globalThis để tránh connection exhaustion
 // khi dev server hot-reload hoặc serverless cold-start
@@ -20,44 +21,57 @@ const globalForPrisma = globalThis as unknown as {
 };
 
 function createPrismaClient(): PrismaClient {
-  const adapter = new PrismaPg({
-    connectionString: process.env.DATABASE_URL,
-  });
+  const connectionString = process.env.DATABASE_URL;
+
+  if (!connectionString) {
+    throw new Error('[PrismaService] Missing required env var: DATABASE_URL');
+  }
+
+  const poolMax = Number.parseInt(process.env.DB_POOL_MAX ?? '', 10);
+  const poolConfig: PoolConfig = {
+    connectionString,
+    ...(Number.isInteger(poolMax) && poolMax > 0 ? { max: poolMax } : {}),
+  };
+
+  const adapter = new PrismaPg(poolConfig);
   return new PrismaClient({ adapter });
 }
 
 @Injectable()
 export class PrismaService
-  extends PrismaClient
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(PrismaService.name);
+  private readonly client: PrismaClient;
 
   constructor() {
-    // Reuse existing instance hoặc tạo mới
     if (!globalForPrisma.__prisma) {
       globalForPrisma.__prisma = createPrismaClient();
     }
 
-    const adapter = new PrismaPg({
-      connectionString: process.env.DATABASE_URL,
-    });
-    super({ adapter });
+    this.client = globalForPrisma.__prisma;
 
-    // Trong production, không cache trên globalThis
-    // (mỗi container chỉ có 1 instance duy nhất)
-    if (process.env.NODE_ENV !== 'production') {
-      globalForPrisma.__prisma = this;
-    }
+    return new Proxy(this, {
+      get: (target, property, receiver) => {
+        if (property in target) {
+          return Reflect.get(target, property, receiver);
+        }
+
+        const value = Reflect.get(this.client, property, this.client);
+        return typeof value === 'function' ? value.bind(this.client) : value;
+      },
+    });
   }
 
   async onModuleInit() {
-    await this.$connect();
-    this.logger.log('Connected to database (Neon PostgreSQL)');
+    await this.client.$connect();
+    this.logger.log('Connected to database');
   }
 
   async onModuleDestroy() {
-    await this.$disconnect();
+    await this.client.$disconnect();
     this.logger.log('Disconnected from database');
   }
 }
+
+export interface PrismaService extends PrismaClient {}
