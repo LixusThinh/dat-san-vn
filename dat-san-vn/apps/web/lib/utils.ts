@@ -46,6 +46,25 @@ export function formatDateLabel(value: string | Date) {
   }).format(date);
 }
 
+export function formatVietnamDateParam(value: Date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(value);
+
+  const year = parts.find((part) => part.type === "year")?.value;
+  const month = parts.find((part) => part.type === "month")?.value;
+  const day = parts.find((part) => part.type === "day")?.value;
+
+  if (!year || !month || !day) {
+    throw new Error("Unable to format Vietnam date");
+  }
+
+  return `${year}-${month}-${day}`;
+}
+
 function extractTimeParts(value: string | Date) {
   if (value instanceof Date) {
     return {
@@ -96,8 +115,12 @@ export function formatTimeRange(start: string | Date, end: string | Date) {
   return `${formatTimeLabel(start)} - ${formatTimeLabel(end)}`;
 }
 
-export function combineDateAndTime(dateValue: string | Date, timeValue: string | Date) {
-  const date = dateValue instanceof Date ? new Date(dateValue) : new Date(dateValue);
+export function combineDateAndTime(
+  dateValue: string | Date,
+  timeValue: string | Date,
+) {
+  const date =
+    dateValue instanceof Date ? new Date(dateValue) : new Date(dateValue);
   const time = extractTimeParts(timeValue);
 
   if (Number.isNaN(date.getTime()) || !time) {
@@ -168,10 +191,17 @@ export function getSafeImageUrl(raw: unknown): string {
   }
 
   // Strip BBCode [img]...[/img] wrappers
-  let cleaned = raw.trim().replace(/^\[img\]/i, "").replace(/\[\/img\]$/i, "").trim();
+  let cleaned = raw
+    .trim()
+    .replace(/^\[img\]/i, "")
+    .replace(/\[\/img\]$/i, "")
+    .trim();
 
   // Strip any remaining BBCode-like tags
-  cleaned = cleaned.replace(/^\[.*?\]/g, "").replace(/\[.*?\]$/g, "").trim();
+  cleaned = cleaned
+    .replace(/^\[.*?\]/g, "")
+    .replace(/\[.*?\]$/g, "")
+    .trim();
 
   if (!cleaned) {
     return VENUE_PLACEHOLDER_IMAGE;

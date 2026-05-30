@@ -3,11 +3,26 @@
 // Filter + pagination for listing venues
 // ============================================================
 
-import { IsOptional, IsString, IsInt, Min, Max, IsEnum } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import type { SportType } from '@dat-san-vn/types';
 
+const FIELD_SIZES = ['FIELD_5', 'FIELD_7', 'FIELD_11', 'OTHER'] as const;
+
 export class QueryVenueDto {
+  @IsOptional()
+  @IsString()
+  q?: string;
+
   @IsOptional()
   @IsString()
   city?: string;
@@ -22,6 +37,20 @@ export class QueryVenueDto {
   @IsOptional()
   @IsString()
   sportType?: SportType;
+
+  @IsOptional()
+  @IsIn(FIELD_SIZES)
+  size?: (typeof FIELD_SIZES)[number];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  priceMax?: number;
+
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  startTime?: string;
 
   @IsOptional()
   @Type(() => Number)

@@ -17,6 +17,7 @@ import { success } from '../common/helpers/api-response.helper.js';
 import { CLERK_CLIENT } from '../config/clerk.config.js';
 import type { ClerkClient } from '@clerk/backend';
 import type { SportType } from '@dat-san-vn/types';
+import type { Prisma } from '@prisma/client';
 import {
   assertOptimisticUpdate,
   withOptimisticLock,
@@ -42,6 +43,13 @@ function safeJsonParse(value: unknown, fallback: any = []) {
     }
     return fallback;
   }
+}
+
+function timeOnlyFromQuery(value: string) {
+  const [hourRaw, minuteRaw] = value.split(':');
+  return new Date(
+    Date.UTC(1970, 0, 1, Number(hourRaw), Number(minuteRaw), 0, 0),
+  );
 }
 
 @Injectable()
@@ -95,20 +103,55 @@ export class VenueService {
   }
 
   async findAll(query: QueryVenueDto) {
-    const { city, district, sportType, page = 1, limit = 20 } = query;
+    const {
+      q,
+      city,
+      district,
+      sportType,
+      size,
+      priceMax,
+      startTime,
+      page = 1,
+      limit = 20,
+    } = query;
     const skip = (page - 1) * limit;
 
-    const where: Record<string, unknown> = {
+    const where: Prisma.VenueWhereInput = {
       deletedAt: null,
       isActive: true,
     };
 
     if (city) where.city = city;
     if (district) where.district = district;
-    if (sportType) {
-      where.fields = {
-        some: { sportType: sportType as SportType, isActive: true },
+
+    if (q?.trim()) {
+      const keyword = q.trim();
+      where.OR = [
+        { name: { contains: keyword, mode: 'insensitive' } },
+        { description: { contains: keyword, mode: 'insensitive' } },
+        { address: { contains: keyword, mode: 'insensitive' } },
+        { district: { contains: keyword, mode: 'insensitive' } },
+        { city: { contains: keyword, mode: 'insensitive' } },
+      ];
+    }
+
+    const fieldFilter: Prisma.FieldWhereInput = { isActive: true };
+    if (sportType) fieldFilter.sportType = sportType as SportType;
+    if (size) fieldFilter.size = size;
+
+    const slotFilter: Prisma.VenueSlotWhereInput = {};
+    if (priceMax !== undefined) slotFilter.pricePerSlot = { lte: priceMax };
+    if (startTime) slotFilter.startTime = timeOnlyFromQuery(startTime);
+
+    if (Object.keys(slotFilter).length > 0) {
+      slotFilter.status = 'AVAILABLE';
+      fieldFilter.slots = {
+        some: slotFilter,
       };
+    }
+
+    if (sportType || size || Object.keys(slotFilter).length > 0) {
+      where.fields = { some: fieldFilter };
     }
 
     const [venues, total] = await Promise.all([

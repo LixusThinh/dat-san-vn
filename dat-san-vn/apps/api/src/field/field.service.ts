@@ -22,6 +22,10 @@ import {
   getVietnamDayRangeFromDateString,
 } from '../common/helpers/vietnam-day-range.helper.js';
 
+function dateOnly(dateString: string) {
+  return new Date(`${dateString}T00:00:00.000Z`);
+}
+
 @Injectable()
 export class FieldService {
   private readonly logger = new Logger(FieldService.name);
@@ -141,14 +145,15 @@ export class FieldService {
   async getAvailableSlots(fieldId: string, dateStr: string) {
     const field = await this.getFieldOrFail(fieldId);
 
-    let dateRange;
+    let date: Date;
 
     try {
       // Slot availability is shown by Vietnam business calendar day. Avoid
       // server-local Date parsing because production may run in UTC.
-      dateRange = dateStr
+      const dateRange = dateStr
         ? getVietnamDayRangeFromDateString(dateStr)
         : getVietnamDayRange();
+      date = dateOnly(dateRange.date);
     } catch {
       throw new BadRequestException('Invalid date format');
     }
@@ -156,10 +161,7 @@ export class FieldService {
     const slots = await this.prisma.venueSlot.findMany({
       where: {
         fieldId,
-        date: {
-          gte: dateRange.startUtc,
-          lt: dateRange.endUtc,
-        },
+        date,
         status: 'AVAILABLE',
       },
       orderBy: { startTime: 'asc' },
