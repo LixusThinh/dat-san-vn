@@ -119,6 +119,9 @@ export class BookingService {
     // 2. Create booking and lock slot within transaction
     const venueId = slot.field.venue.id;
     const totalPrice = slot.pricePerSlot;
+    const expiresAt = isWalkIn
+      ? null
+      : this.bookingExpirationService.getExpirationDate();
 
     const booking = await this.prisma.$transaction(async (tx) => {
       // Re-verify strictly with update status assert
@@ -144,6 +147,7 @@ export class BookingService {
           status: isWalkIn ? BookingStatus.CONFIRMED : BookingStatus.PENDING,
           totalPrice,
           note: dto.note,
+          expiresAt,
           bookingSlots: {
             create: {
               venueSlotId: slot.id,
@@ -172,7 +176,10 @@ export class BookingService {
 
     if (!isWalkIn) {
       // Phase 5: Hook into Booking Flow
-      await this.bookingExpirationService.addExpirationJob(booking.id);
+      await this.bookingExpirationService.addExpirationJob(
+        booking.id,
+        booking.expiresAt,
+      );
     }
 
     return success(booking, 'Booking created successfully', 201);

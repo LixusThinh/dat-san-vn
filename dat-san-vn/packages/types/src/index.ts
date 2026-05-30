@@ -33,6 +33,26 @@ export type PaymentStatus =
 
 export type PaymentMethod = 'MOMO' | 'VNPAY' | 'BANK_TRANSFER' | 'CASH';
 
+export type PaymentProvider = 'MOMO' | 'VNPAY';
+
+export type PaymentAttemptStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'PAID'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'CANCELLED'
+  | 'REQUIRES_RECONCILIATION';
+
+export type PaymentWebhookProcessingStatus =
+  | 'RECEIVED'
+  | 'PROCESSED'
+  | 'DUPLICATE'
+  | 'IGNORED'
+  | 'INVALID_SIGNATURE'
+  | 'AMOUNT_MISMATCH'
+  | 'FAILED';
+
 // --- Auth Types ---
 
 /**

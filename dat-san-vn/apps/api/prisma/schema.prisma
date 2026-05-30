@@ -86,6 +86,31 @@ enum PaymentMethod {
   CASH
 }
 
+enum PaymentProvider {
+  MOMO
+  VNPAY
+}
+
+enum PaymentAttemptStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  EXPIRED
+  CANCELLED
+  REQUIRES_RECONCILIATION
+}
+
+enum PaymentWebhookProcessingStatus {
+  RECEIVED
+  PROCESSED
+  DUPLICATE
+  IGNORED
+  INVALID_SIGNATURE
+  AMOUNT_MISMATCH
+  FAILED
+}
+
 enum StaffPermission {
   MANAGE_BOOKINGS // Xem + confirm + cancel booking
   CREATE_WALK_IN // Tạo booking offline (khách vãng lai)
@@ -250,25 +275,86 @@ model BookingSlot {
 }
 
 model Payment {
-  id            String        @id @default(uuid())
-  bookingId     String        @unique @map("booking_id")
-  userId        String        @map("user_id")
-  amount        Decimal       @map("amount")
-  method        PaymentMethod
-  status        PaymentStatus @default(PENDING)
-  transactionId String?       @map("transaction_id")
-  refundAmount  Decimal?      @map("refund_amount")
-  refundedAt    DateTime?     @map("refunded_at")
-  paidAt        DateTime?     @map("paid_at")
-  createdAt     DateTime      @default(now()) @map("created_at")
-  updatedAt     DateTime      @updatedAt @map("updated_at")
+  id             String           @id @default(uuid())
+  bookingId      String           @unique @map("booking_id")
+  userId         String           @map("user_id")
+  amount         Decimal          @map("amount")
+  currency       String           @default("VND")
+  method         PaymentMethod
+  status         PaymentStatus    @default(PENDING)
+  provider       PaymentProvider?
+  transactionId  String?          @map("transaction_id")
+  refundAmount   Decimal?         @map("refund_amount")
+  refundedAt     DateTime?        @map("refunded_at")
+  paidAt         DateTime?        @map("paid_at")
+  failedAt       DateTime?        @map("failed_at")
+  expiresAt      DateTime?        @map("expires_at")
+  failureCode    String?          @map("failure_code")
+  failureMessage String?          @map("failure_message")
+  version        Int              @default(1)
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
 
-  booking Booking @relation(fields: [bookingId], references: [id])
-  user    User    @relation(fields: [userId], references: [id])
+  booking  Booking          @relation(fields: [bookingId], references: [id])
+  user     User             @relation(fields: [userId], references: [id])
+  attempts PaymentAttempt[]
 
   @@index([userId])
   @@index([status])
+  @@index([provider, status])
   @@map("payments")
+}
+
+model PaymentAttempt {
+  id                    String               @id @default(uuid())
+  paymentId             String               @map("payment_id")
+  provider              PaymentProvider
+  status                PaymentAttemptStatus @default(PENDING)
+  amount                Decimal
+  currency              String               @default("VND")
+  idempotencyKey        String?              @map("idempotency_key")
+  providerOrderId       String               @unique @map("provider_order_id")
+  providerRequestId     String?              @unique @map("provider_request_id")
+  providerTransactionId String?              @map("provider_transaction_id")
+  paymentUrl            String?              @map("payment_url")
+  expiresAt             DateTime?            @map("expires_at")
+  paidAt                DateTime?            @map("paid_at")
+  failedAt              DateTime?            @map("failed_at")
+  failureCode           String?              @map("failure_code")
+  failureMessage        String?              @map("failure_message")
+  rawCreateResponse     Json?                @map("raw_create_response")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
+
+  payment       Payment               @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  webhookEvents PaymentWebhookEvent[]
+
+  @@index([paymentId, status])
+  @@index([provider, providerTransactionId])
+  @@index([expiresAt])
+  @@map("payment_attempts")
+}
+
+model PaymentWebhookEvent {
+  id                    String                         @id @default(uuid())
+  attemptId             String?                        @map("attempt_id")
+  provider              PaymentProvider
+  providerOrderId       String?                        @map("provider_order_id")
+  providerTransactionId String?                        @map("provider_transaction_id")
+  providerEventId       String?                        @map("provider_event_id")
+  payloadHash           String                         @unique @map("payload_hash")
+  signatureVerified     Boolean                        @default(false) @map("signature_verified")
+  processingStatus      PaymentWebhookProcessingStatus @default(RECEIVED) @map("processing_status")
+  rawPayload            Json                           @map("raw_payload")
+  receivedAt            DateTime                       @default(now()) @map("received_at")
+  processedAt           DateTime?                      @map("processed_at")
+
+  attempt PaymentAttempt? @relation(fields: [attemptId], references: [id])
+
+  @@index([provider, providerOrderId])
+  @@index([provider, providerTransactionId])
+  @@index([processingStatus])
+  @@map("payment_webhook_events")
 }
 
 model Review {

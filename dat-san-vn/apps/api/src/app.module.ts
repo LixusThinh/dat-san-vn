@@ -17,6 +17,7 @@ import { AdminModule } from './admin/admin.module.js';
 import { ReviewModule } from './review/review.module';
 import { StaffModule } from './staff/staff.module.js';
 import { UploadModule } from './upload/upload.module.js';
+import { PaymentModule } from './payment/payment.module.js';
 
 const uploadStorageDriver =
   process.env.UPLOAD_STORAGE_DRIVER ??
@@ -110,6 +111,9 @@ const localUploadStaticModules =
 
     // Image upload
     UploadModule,
+
+    // Payment initiation skeleton
+    PaymentModule,
   ],
   controllers: [AppController],
   providers: [AppService],
