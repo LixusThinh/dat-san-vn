@@ -15,7 +15,7 @@ export class BookingExpirationService implements OnModuleInit {
   ) {
     const minutes = this.configService.get<number>(
       'BOOKING_EXPIRATION_MINUTES',
-      15,
+      5,
     );
     this.delayMs = minutes * 60 * 1000;
     this.isProduction =
@@ -47,18 +47,29 @@ export class BookingExpirationService implements OnModuleInit {
     }
   }
 
-  async addExpirationJob(bookingId: string): Promise<void> {
+  getExpirationDate(from = new Date()) {
+    return new Date(from.getTime() + this.delayMs);
+  }
+
+  async addExpirationJob(
+    bookingId: string,
+    expiresAt?: Date | null,
+  ): Promise<void> {
+    const delay = expiresAt
+      ? Math.max(expiresAt.getTime() - Date.now(), 0)
+      : this.delayMs;
+
     try {
       await this.bookingQueue.add(
         'expire-booking',
         { bookingId },
         {
           jobId: bookingId, // Idempotent
-          delay: this.delayMs,
+          delay,
         },
       );
       this.logger.log(
-        `Added booking expiration job for bookingId: ${bookingId} (delay: ${this.delayMs}ms)`,
+        `Added booking expiration job for bookingId: ${bookingId} (delay: ${delay}ms)`,
       );
     } catch (error) {
       this.logger.error(

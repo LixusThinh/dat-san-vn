@@ -20,6 +20,7 @@ interface RawPlayerBooking {
   cancelReason?: string | null;
   cancelledAt?: string | null;
   createdAt: string;
+  expiresAt?: string | null;
   venue: {
     id: string;
     name: string;
@@ -57,6 +58,7 @@ export interface PlayerBooking {
   canCancel: boolean;
   cancelledAt: string | null;
   cancelReason: string | null;
+  expiresAt: string | null;
 }
 
 interface RequestApiOptions extends Omit<RequestInit, "body"> {
@@ -149,6 +151,7 @@ function mapPlayerBooking(booking: RawPlayerBooking): PlayerBooking {
     canCancel: ["PENDING", "CONFIRMED"].includes(booking.status),
     cancelledAt: booking.cancelledAt ?? null,
     cancelReason: booking.cancelReason ?? null,
+    expiresAt: booking.expiresAt ?? null,
   };
 }
 
@@ -171,6 +174,7 @@ export async function createPlayerBooking(
           status: "PENDING",
           totalPrice: 450000,
           createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
           venue: {
             id: "mock-venue",
             name: "Mock Venue",

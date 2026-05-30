@@ -5,6 +5,7 @@ import { useAuth } from "@clerk/nextjs";
 import { AlertTriangle, CalendarDays, MapPin, RefreshCcw, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { BookingStatusBadge } from "@/components/booking/booking-status-badge";
+import { PaymentCountdown } from "@/components/booking/payment-countdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "@/hooks/use-toast";
@@ -182,6 +183,12 @@ export function PlayerBookingsClient({
                 <div className="flex flex-wrap items-center gap-3">
                   <h3 className="text-xl font-semibold text-slate-950">{booking.venueName}</h3>
                   <BookingStatusBadge status={booking.status} />
+                  {booking.status === "PENDING" && booking.expiresAt && (
+                    <PaymentCountdown
+                      expiresAt={booking.expiresAt}
+                      onExpired={() => refreshBookings(true)}
+                    />
+                  )}
                 </div>
                 <p className="mt-2 text-sm text-slate-600">{booking.fieldName}</p>
                 <div className="mt-4 flex flex-wrap gap-4 text-sm text-slate-600">
