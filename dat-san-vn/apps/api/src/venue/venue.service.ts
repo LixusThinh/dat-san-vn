@@ -14,7 +14,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateVenueDto, UpdateVenueDto, QueryVenueDto } from './dto/index.js';
 import { success } from '../common/helpers/api-response.helper.js';
-import { CLERK_CLIENT } from '../config/clerk.config.js';
+import { CLERK_CLIENT } from '../auth/auth.module.js';
 import type { ClerkClient } from '@clerk/backend';
 import type { SportType } from '@dat-san-vn/types';
 import type { Prisma } from '@prisma/client';

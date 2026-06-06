@@ -133,6 +133,20 @@ function timeOnly(hour: number) {
 }
 
 async function getOrCreateOwner() {
+  // Prefer an OWNER who has already been synced from Clerk (has clerkId).
+  // This prevents the mismatch where the demo-owner user owns venues but
+  // owner@test.com (the real Clerk user) cannot see bookings.
+  const clerkOwner = await prisma.user.findFirst({
+    where: { role: UserRole.OWNER, isActive: true, clerkId: { not: null } },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true },
+  });
+
+  if (clerkOwner) {
+    stats.owner.reused += 1;
+    return clerkOwner;
+  }
+
   const existingOwner = await prisma.user.findFirst({
     where: { role: UserRole.OWNER, isActive: true },
     orderBy: { createdAt: 'asc' },
@@ -163,6 +177,7 @@ async function getOrCreateOwner() {
   stats.owner.created += 1;
   return owner;
 }
+
 
 async function getOrCreateVenue(ownerId: string, input: DemoVenueInput) {
   const existing = await prisma.venue.findFirst({

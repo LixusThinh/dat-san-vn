@@ -88,6 +88,16 @@ export class BookingController {
     return this.bookingService.confirmBooking(id, user.id);
   }
 
+  @Patch(':id/confirm-manual-payment')
+  @Roles(UserRole.OWNER, UserRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  confirmManualPayment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.bookingService.confirmManualPayment(id, user.id, user.role);
+  }
+
   @Post(':id/cancel-by-owner')
   @Roles(UserRole.OWNER)
   @HttpCode(HttpStatus.OK)

@@ -35,8 +35,21 @@ async function bootstrap() {
   app.useGlobalInterceptors(new TransformInterceptor());
 
   // ── CORS ────────────────────────────────────────────────────────────────────
+  const allowedOrigins = (process.env.FRONTEND_URLS ?? process.env.FRONTEND_URL ?? 'http://localhost:3001')
+    .split(',')
+    .map((origin) => origin.replace(/"/g, '').trim())
+    .filter(Boolean);
+
+  logger.log(`Allowed CORS origins: ${JSON.stringify(allowedOrigins)}`);
+
   app.enableCors({
-    origin: process.env.FRONTEND_URL ?? 'http://localhost:3001',
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      logger.error(`CORS blocked origin: ${origin}`);
+      return callback(new Error(`CORS blocked origin: ${origin}`));
+    },
     credentials: true,
   });
 
@@ -46,9 +59,9 @@ async function bootstrap() {
   });
 
   const port = process.env.PORT ?? 3000;
-  await app.listen(port);
+  await app.listen(port, "0.0.0.0");
 
-  logger.log(`🚀 DatSanVN API running on: http://localhost:${port}/api`);
+  logger.log(`🚀 DatSanVN API running on: http://0.0.0.0:${port}/api`);
   logger.log(`🔗 Clerk webhook endpoint: POST http://localhost:${port}/webhooks/clerk`);
 }
 

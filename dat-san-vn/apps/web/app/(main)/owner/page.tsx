@@ -108,6 +108,14 @@ export default async function OwnerDashboardPage() {
                               Ưu tiên xử lý
                             </Badge>
                           ) : null}
+                          {booking.isManualMomoPending ? (
+                            <Badge
+                              variant="outline"
+                              className="border-pink-200 bg-pink-50 text-pink-700"
+                            >
+                              Chờ xác nhận MoMo
+                            </Badge>
+                          ) : null}
                         </div>
                         <p className="mt-2 text-sm text-slate-600">
                           {booking.venueName} • {booking.fieldName}

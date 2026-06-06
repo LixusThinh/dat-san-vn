@@ -8,7 +8,10 @@ import {
 import { Reflector } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { verifyToken } from '@clerk/backend';
+import { Inject, forwardRef } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import type { ClerkClient } from '@clerk/backend';
+import { CLERK_CLIENT } from '../auth.module.js';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator.js';
 import type { AuthUser } from '../interfaces/auth-user.interface.js';
 
@@ -40,6 +43,7 @@ export class ClerkAuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
+    @Inject(forwardRef(() => CLERK_CLIENT)) private readonly clerkClient: ClerkClient,
   ) {
     // Use namespaced config — validated at startup by clerkConfig factory
     const key = this.configService.get<string>('clerk.secretKey');
@@ -126,7 +130,7 @@ export class ClerkAuthGuard implements CanActivate {
     }
 
     // ── Step 4: Look up user in our database ───────────────────────────────
-    const user = await this.prisma.user.findUnique({
+    let user = await this.prisma.user.findUnique({
       where: { clerkId: clerkUserId },
       select: {
         id: true,
@@ -138,13 +142,62 @@ export class ClerkAuthGuard implements CanActivate {
     });
 
     if (!user) {
-      this.logger.warn(
-        `[Auth] Clerk user ${clerkUserId} not found in database. ` +
-          'User may not have been synced via webhook yet.',
-      );
-      throw new UnauthorizedException(
-        'User not found. Please wait for account sync or contact support.',
-      );
+      this.logger.warn(`[Auth] Clerk user ${clerkUserId} not found in database. Attempting lazy sync...`);
+      try {
+        const clerkUser = await this.clerkClient.users.getUser(clerkUserId);
+        const primaryEmailObj = clerkUser.emailAddresses.find(
+          (e) => e.id === clerkUser.primaryEmailAddressId,
+        );
+        const email = primaryEmailObj?.emailAddress;
+
+        if (!email) {
+          throw new Error('Clerk user missing primary email');
+        }
+
+        const fullNameParts = [clerkUser.firstName, clerkUser.lastName].filter(
+          (p): p is string => typeof p === 'string' && p.trim().length > 0,
+        );
+        const fullName = fullNameParts.length > 0 ? fullNameParts.join(' ') : 'Unknown';
+        const avatarUrl = clerkUser.imageUrl;
+
+        // 1. Try to find by email
+        const existingByEmail = await this.prisma.user.findUnique({
+          where: { email },
+          select: { id: true, clerkId: true },
+        });
+
+        if (existingByEmail) {
+          // 2. Update existing
+          console.log('[UserSync]', { clerkId: clerkUserId, email, dbUserId: existingByEmail.id, updated: true });
+          user = await this.prisma.user.update({
+            where: { id: existingByEmail.id },
+            data: {
+              clerkId: clerkUserId,
+              fullName,
+              avatarUrl,
+              isActive: true,
+            },
+            select: { id: true, clerkId: true, email: true, role: true, isActive: true },
+          });
+        } else {
+          // 3. Create new
+          user = await this.prisma.user.create({
+            data: {
+              clerkId: clerkUserId,
+              email,
+              fullName,
+              avatarUrl,
+              role: 'PLAYER',
+              isActive: true,
+            },
+            select: { id: true, clerkId: true, email: true, role: true, isActive: true },
+          });
+          console.log('[UserSync]', { clerkId: clerkUserId, email, dbUserId: user.id, created: true });
+        }
+      } catch (error) {
+        this.logger.error(`[Auth] Lazy sync failed for ${clerkUserId}`, error);
+        throw new UnauthorizedException('User not found. Please wait for account sync or contact support.');
+      }
     }
 
     if (!user.isActive) {

@@ -23,14 +23,18 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
     q: resolvedSearchParams.q,
     district: resolvedSearchParams.district,
     size: resolvedSearchParams.size,
-    priceMax: resolvedSearchParams.priceMax ? Number(resolvedSearchParams.priceMax) : undefined,
+    priceMax: resolvedSearchParams.priceMax
+      ? Number(resolvedSearchParams.priceMax)
+      : undefined,
     startTime: resolvedSearchParams.startTime,
   });
 
   const activeFilters = [
     resolvedSearchParams.q,
     resolvedSearchParams.district,
-    resolvedSearchParams.size && resolvedSearchParams.size !== "ALL" ? resolvedSearchParams.size : undefined,
+    resolvedSearchParams.size && resolvedSearchParams.size !== "ALL"
+      ? resolvedSearchParams.size
+      : undefined,
     resolvedSearchParams.startTime,
   ].filter(Boolean) as string[];
 
@@ -38,9 +42,9 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
     <div className="px-4 pb-8 pt-6 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-7xl">
         <SectionHeading
-          eyebrow="Search"
+          eyebrow="Tìm Sân"
           title="Tìm sân theo khu vực, loại sân, giá và khung giờ"
-          description="Trang này đang dùng `useSearchParams` ở filter sidebar và server-side filtering ở page để giữ URL luôn chia sẻ được."
+          description="Lọc nhanh các sân còn phù hợp, xem giá và mở trang chi tiết để đặt lịch ngay."
         />
 
         <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -54,24 +58,26 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
               </Badge>
             ))
           ) : (
-            <Badge variant="outline">Chưa có bộ lọc, đang hiển thị toàn bộ mock venues</Badge>
+            <Badge variant="outline">Đang hiển thị tất cả sân</Badge>
           )}
         </div>
 
         <div className="mt-8 grid gap-6 lg:grid-cols-[320px_1fr]">
-          <aside>
+          <aside className="min-w-0">
             <SearchFilters />
           </aside>
 
-          <section className="grid gap-5">
-            <div className="surface-panel flex items-center gap-3 rounded-[28px] border border-white/70 px-5 py-4">
+          <section className="grid min-w-0 gap-5">
+            <div className="surface-panel flex items-start gap-3 rounded-[24px] border border-white/70 px-4 py-4 sm:items-center sm:rounded-[28px] sm:px-5">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
                 <Search className="h-5 w-5" />
               </div>
-              <div>
-                <div className="font-semibold text-slate-950">Kết quả tìm kiếm</div>
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-950">
+                  Kết quả tìm kiếm
+                </div>
                 <p className="text-sm text-slate-600">
-                  Query params hiện tại được phản ánh ngay trên server render của trang.
+                  Chọn sân phù hợp rồi mở chi tiết để xem slot còn trống.
                 </p>
               </div>
             </div>

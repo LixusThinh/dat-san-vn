@@ -36,3 +36,23 @@ yarn-error.log*
 # Misc
 .DS_Store
 *.pem
+
+# env
+.env
+.env.*
+!.env.example
+
+# dependencies/build
+node_modules/
+.next/
+dist/
+build/
+*.tsbuildinfo
+
+# local agent/runtime trash
+.codex-runtime/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+report/project-tree-full.txt

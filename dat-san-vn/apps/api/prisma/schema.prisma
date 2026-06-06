@@ -89,6 +89,7 @@ enum PaymentMethod {
 enum PaymentProvider {
   MOMO
   VNPAY
+  MOMO_MANUAL
 }
 
 enum PaymentAttemptStatus {
@@ -244,6 +245,7 @@ model Booking {
   refundAmount Decimal?      @map("refund_amount")
   cancelledAt  DateTime?     @map("cancelled_at")
   cancelledBy  String?       @map("cancelled_by")
+  confirmedAt  DateTime?     @map("confirmed_at")
   expiresAt    DateTime?     @map("expires_at")
   version      Int           @default(1)
   createdAt    DateTime      @default(now()) @map("created_at")

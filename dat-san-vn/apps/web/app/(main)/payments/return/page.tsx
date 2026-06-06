@@ -15,11 +15,18 @@ import {
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { getPaymentStatusByBooking, type PaymentStatusResult } from "@/lib/player-payment-api";
+import {
+  completeMockPayment,
+  getPaymentStatusByBooking,
+  verifyVnpayReturn,
+  type PaymentStatusResult,
+} from "@/lib/player-payment-api";
 import { formatCurrency } from "@/lib/utils";
 
 const POLL_INTERVAL_MS = 3_000;
 const MAX_POLLS = 20;
+const ENABLE_MOCK_PAYMENT =
+  process.env.NEXT_PUBLIC_ENABLE_MOCK_PAYMENT === "true";
 
 type PageState =
   | { type: "loading" }
@@ -37,11 +44,19 @@ function PaymentReturnContent() {
   const router = useRouter();
   const { getToken, isLoaded, isSignedIn } = useAuth();
   const bookingId = searchParams.get("bookingId");
+  const attemptId = searchParams.get("attemptId");
+  const isMockPayment = searchParams.get("mockPayment") === "true";
+  const hasVnpayReturnParams = searchParams.has("vnp_SecureHash");
 
   const [state, setState] = useState<PageState>({ type: "loading" });
+  const [isCompletingMockPayment, setIsCompletingMockPayment] = useState(false);
+  const [mockCompletionError, setMockCompletionError] = useState<string | null>(
+    null,
+  );
   const pollCountRef = useRef(0);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mountedRef = useRef(true);
+  const verifiedReturnRef = useRef(false);
 
   const stopPolling = useCallback(() => {
     if (intervalRef.current) {
@@ -53,7 +68,10 @@ function PaymentReturnContent() {
   const evaluateStatus = useCallback(
     (data: PaymentStatusResult): PageState | null => {
       // Payment PAID + Booking CONFIRMED = success
-      if (data.payment?.status === "PAID" && data.bookingStatus === "CONFIRMED") {
+      if (
+        data.payment?.status === "PAID" &&
+        data.bookingStatus === "CONFIRMED"
+      ) {
         return { type: "success", data };
       }
 
@@ -108,14 +126,23 @@ function PaymentReturnContent() {
       } catch (error) {
         if (!mountedRef.current) return;
 
-        const message = error instanceof Error ? error.message : "Lỗi không xác định";
+        const message =
+          error instanceof Error ? error.message : "Lỗi không xác định";
 
         // Stop polling on auth / not found errors
-        if (message.includes("401") || message.includes("403") || message.includes("404")) {
+        if (
+          message.includes("401") ||
+          message.includes("403") ||
+          message.includes("404")
+        ) {
           stopPolling();
           setState(
             message.includes("404") || message.includes("403")
-              ? { type: "error", message: "Không tìm thấy booking hoặc bạn không có quyền truy cập." }
+              ? {
+                  type: "error",
+                  message:
+                    "Không tìm thấy booking hoặc bạn không có quyền truy cập.",
+                }
               : { type: "auth_required" },
           );
           return;
@@ -131,6 +158,52 @@ function PaymentReturnContent() {
     },
     [bookingId, evaluateStatus, stopPolling],
   );
+
+  const canSimulateMockPayment =
+    ENABLE_MOCK_PAYMENT &&
+    isMockPayment &&
+    Boolean(attemptId) &&
+    state.type !== "success" &&
+    state.type !== "cancelled";
+
+  const verifyReturnIfNeeded = useCallback(async () => {
+    if (!hasVnpayReturnParams || verifiedReturnRef.current) {
+      return;
+    }
+
+    verifiedReturnRef.current = true;
+    const result = await verifyVnpayReturn(searchParams.toString());
+    if (result.RspCode !== "00") {
+      throw new Error(result.Message || "VNPay return verification failed");
+    }
+  }, [hasVnpayReturnParams, searchParams]);
+
+  const handleCompleteMockPayment = useCallback(async () => {
+    if (!attemptId || isCompletingMockPayment) return;
+
+    setIsCompletingMockPayment(true);
+    setMockCompletionError(null);
+
+    try {
+      const token = await getToken();
+      if (!token) {
+        setState({ type: "auth_required" });
+        return;
+      }
+
+      await completeMockPayment(token, attemptId);
+      pollCountRef.current = 0;
+      await pollStatus(token);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Không thể mô phỏng thanh toán thành công.";
+      setMockCompletionError(message);
+    } finally {
+      setIsCompletingMockPayment(false);
+    }
+  }, [attemptId, getToken, isCompletingMockPayment, pollStatus]);
 
   // Main effect: start polling
   useEffect(() => {
@@ -157,6 +230,21 @@ function PaymentReturnContent() {
         return;
       }
 
+      try {
+        await verifyReturnIfNeeded();
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Không thể xác thực phản hồi VNPay.";
+        setState({
+          type: "error",
+          message: `Không thể xác thực phản hồi VNPay: ${message}`,
+        });
+        return;
+      }
+
       // Initial poll immediately
       await pollStatus(token);
 
@@ -178,7 +266,15 @@ function PaymentReturnContent() {
       mountedRef.current = false;
       stopPolling();
     };
-  }, [bookingId, isLoaded, isSignedIn, getToken, pollStatus, stopPolling]);
+  }, [
+    bookingId,
+    isLoaded,
+    isSignedIn,
+    getToken,
+    pollStatus,
+    stopPolling,
+    verifyReturnIfNeeded,
+  ]);
 
   // ── Render states ──────────────────────────────────────────
 
@@ -188,6 +284,15 @@ function PaymentReturnContent() {
         icon={<Loader2 className="h-8 w-8 animate-spin text-emerald-600" />}
         title="Đang xác nhận thanh toán..."
         description="Hệ thống đang kiểm tra trạng thái thanh toán từ nhà cung cấp. Vui lòng chờ."
+        actions={
+          canSimulateMockPayment ? (
+            <MockPaymentActions
+              error={mockCompletionError}
+              isCompleting={isCompletingMockPayment}
+              onComplete={handleCompleteMockPayment}
+            />
+          ) : undefined
+        }
       />
     );
   }
@@ -199,7 +304,7 @@ function PaymentReturnContent() {
         title="Không tìm thấy thông tin booking"
         description="URL không hợp lệ. Vui lòng quay lại trang lịch sử đặt sân."
         actions={
-          <Button asChild>
+          <Button asChild className="w-full sm:w-auto">
             <Link href="/bookings">Xem lịch sử đặt sân</Link>
           </Button>
         }
@@ -214,7 +319,7 @@ function PaymentReturnContent() {
         title="Vui lòng đăng nhập"
         description="Bạn cần đăng nhập để xem trạng thái thanh toán."
         actions={
-          <Button asChild>
+          <Button asChild className="w-full sm:w-auto">
             <Link href="/sign-in">Đăng nhập</Link>
           </Button>
         }
@@ -229,7 +334,7 @@ function PaymentReturnContent() {
         title="Thanh toán thành công!"
         description={`Booking đã được xác nhận. Số tiền: ${formatCurrency(state.data.totalPrice)}.`}
         actions={
-          <Button asChild>
+          <Button asChild className="w-full sm:w-auto">
             <Link href="/bookings">Xem lịch sử đặt sân</Link>
           </Button>
         }
@@ -244,7 +349,7 @@ function PaymentReturnContent() {
         title="Booking đã hết hạn hoặc bị huỷ"
         description="Booking không còn hiệu lực. Vui lòng tạo booking mới nếu bạn muốn đặt sân."
         actions={
-          <Button asChild>
+          <Button asChild className="w-full sm:w-auto">
             <Link href="/bookings">Xem lịch sử đặt sân</Link>
           </Button>
         }
@@ -264,9 +369,10 @@ function PaymentReturnContent() {
             : "Thanh toán không thành công và booking đã không còn khả dụng."
         }
         actions={
-          <div className="flex flex-wrap gap-3">
+          <div className="grid w-full gap-3 sm:flex sm:flex-wrap">
             {canRetry && (
               <Button
+                className="w-full sm:w-auto"
                 onClick={() => {
                   // Reload page to re-trigger polling (in case backend state changed)
                   router.refresh();
@@ -278,7 +384,7 @@ function PaymentReturnContent() {
                 Thử lại
               </Button>
             )}
-            <Button variant="secondary" asChild>
+            <Button variant="secondary" asChild className="w-full sm:w-auto">
               <Link href="/bookings">Xem lịch sử đặt sân</Link>
             </Button>
           </div>
@@ -294,7 +400,7 @@ function PaymentReturnContent() {
         title="Thanh toán cần đối soát"
         description="Thanh toán cần đối soát, vui lòng liên hệ hỗ trợ. Đội ngũ DatSanVN sẽ xử lý trong thời gian sớm nhất."
         actions={
-          <Button variant="secondary" asChild>
+          <Button variant="secondary" asChild className="w-full sm:w-auto">
             <Link href="/bookings">Xem lịch sử đặt sân</Link>
           </Button>
         }
@@ -309,8 +415,9 @@ function PaymentReturnContent() {
         title="Hệ thống đang xác nhận"
         description="Hệ thống đang xác nhận thanh toán, vui lòng kiểm tra lại sau. Trạng thái thanh toán sẽ được cập nhật trong lịch sử đặt sân."
         actions={
-          <div className="flex flex-wrap gap-3">
+          <div className="grid w-full gap-3 sm:flex sm:flex-wrap">
             <Button
+              className="w-full sm:w-auto"
               onClick={() => {
                 setState({ type: "loading" });
                 pollCountRef.current = 0;
@@ -319,9 +426,16 @@ function PaymentReturnContent() {
               <RotateCcw className="mr-2 h-4 w-4" />
               Kiểm tra lại
             </Button>
-            <Button variant="secondary" asChild>
+            <Button variant="secondary" asChild className="w-full sm:w-auto">
               <Link href="/bookings">Xem lịch sử đặt sân</Link>
             </Button>
+            {canSimulateMockPayment && (
+              <MockPaymentActions
+                error={mockCompletionError}
+                isCompleting={isCompletingMockPayment}
+                onComplete={handleCompleteMockPayment}
+              />
+            )}
           </div>
         }
       />
@@ -335,11 +449,41 @@ function PaymentReturnContent() {
       title="Đã xảy ra lỗi"
       description={state.message}
       actions={
-        <Button variant="secondary" asChild>
+        <Button variant="secondary" asChild className="w-full sm:w-auto">
           <Link href="/bookings">Xem lịch sử đặt sân</Link>
         </Button>
       }
     />
+  );
+}
+
+function MockPaymentActions({
+  error,
+  isCompleting,
+  onComplete,
+}: {
+  error: string | null;
+  isCompleting: boolean;
+  onComplete: () => void;
+}) {
+  return (
+    <div className="grid w-full gap-2">
+      <Button
+        onClick={onComplete}
+        disabled={isCompleting}
+        className="w-full whitespace-normal"
+      >
+        {isCompleting ? (
+          <>
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            Đang mô phỏng...
+          </>
+        ) : (
+          "Simulate successful payment"
+        )}
+      </Button>
+      {error && <p className="max-w-sm text-xs text-rose-600">{error}</p>}
+    </div>
   );
 }
 
@@ -356,11 +500,13 @@ function StatusCard({
 }) {
   return (
     <Card className="mx-auto max-w-lg border-white/70">
-      <CardContent className="flex flex-col items-center gap-4 p-8 text-center">
+      <CardContent className="flex flex-col items-center gap-4 p-6 text-center sm:p-8">
         {icon}
-        <h2 className="text-xl font-semibold text-slate-950">{title}</h2>
+        <h2 className="text-xl font-semibold leading-tight text-slate-950">
+          {title}
+        </h2>
         <p className="text-sm leading-relaxed text-slate-600">{description}</p>
-        {actions && <div className="mt-2">{actions}</div>}
+        {actions && <div className="mt-2 w-full sm:w-auto">{actions}</div>}
       </CardContent>
     </Card>
   );
@@ -368,7 +514,7 @@ function StatusCard({
 
 export default function PaymentReturnPage() {
   return (
-    <div className="px-4 pb-8 pt-12 sm:px-6 lg:px-8">
+    <div className="px-4 pb-8 pt-8 sm:px-6 sm:pt-12 lg:px-8">
       <Suspense
         fallback={
           <div className="flex items-center justify-center py-16">

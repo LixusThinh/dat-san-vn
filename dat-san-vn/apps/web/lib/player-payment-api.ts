@@ -1,7 +1,16 @@
-import type { ApiResponse, PaymentAttemptStatus, PaymentMethod, PaymentProvider, PaymentStatus, BookingStatus } from "@dat-san-vn/types";
+import type {
+  ApiResponse,
+  PaymentAttemptStatus,
+  PaymentMethod,
+  PaymentProvider,
+  PaymentStatus,
+  BookingStatus,
+} from "@dat-san-vn/types";
 
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:3000/api";
+  process.env.NEXT_PUBLIC_API_URL ??
+  process.env.NEXT_PUBLIC_API_BASE_URL ??
+  "http://localhost:3000/api";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -17,9 +26,14 @@ export interface CreatePaymentResult {
   provider: PaymentProvider;
   amount: number;
   currency: string;
-  paymentUrl: string;
+  paymentUrl: string | null;
   status: PaymentAttemptStatus;
   expiresAt: string | null;
+  receiverName?: string | null;
+  phone?: string | null;
+  transferContent?: string | null;
+  qrImageUrl?: string | null;
+  instructions?: string | null;
 }
 
 export interface PaymentStatusResult {
@@ -49,12 +63,30 @@ export interface PaymentStatusResult {
   } | null;
 }
 
+export interface MockPaymentCompletionResult {
+  attemptId: string;
+  paymentId: string;
+  bookingId: string;
+  provider: PaymentProvider;
+  finalizationStatus: "finalized" | "already_finalized";
+}
+
+export interface VnpayVerificationResult {
+  RspCode: string;
+  Message: string;
+}
+
 // ── Helpers ──────────────────────────────────────────────────
 
 type ApiEnvelope<T> = ApiResponse<T> | T;
 
 function unwrapApiResponse<T>(payload: ApiEnvelope<T>): T {
-  if (payload && typeof payload === "object" && "data" in payload && "statusCode" in payload) {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "data" in payload &&
+    "statusCode" in payload
+  ) {
     return payload.data as T;
   }
 
@@ -66,7 +98,10 @@ interface RequestApiOptions extends Omit<RequestInit, "body"> {
   body?: unknown;
 }
 
-async function requestApi<T>(path: string, { token, body, headers, ...init }: RequestApiOptions = {}) {
+async function requestApi<T>(
+  path: string,
+  { token, body, headers, ...init }: RequestApiOptions = {},
+) {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     cache: "no-store",
@@ -83,8 +118,12 @@ async function requestApi<T>(path: string, { token, body, headers, ...init }: Re
     let errorCode: string | undefined;
 
     try {
-      const errorPayload = (await response.json()) as { message?: string | string[]; error?: string };
-      errorCode = typeof errorPayload.error === "string" ? errorPayload.error : undefined;
+      const errorPayload = (await response.json()) as {
+        message?: string | string[];
+        error?: string;
+      };
+      errorCode =
+        typeof errorPayload.error === "string" ? errorPayload.error : undefined;
       if (Array.isArray(errorPayload.message)) {
         message = errorPayload.message.join(", ");
       } else if (typeof errorPayload.message === "string") {
@@ -95,8 +134,14 @@ async function requestApi<T>(path: string, { token, body, headers, ...init }: Re
     }
 
     // Friendly Vietnamese message for in-progress conflict
-    if (response.status === 409 && (errorCode === "PAYMENT_INITIATION_IN_PROGRESS" || message === "PAYMENT_INITIATION_IN_PROGRESS")) {
-      throw new Error("Yêu cầu thanh toán đang được xử lý. Vui lòng chờ vài giây rồi thử lại.");
+    if (
+      response.status === 409 &&
+      (errorCode === "PAYMENT_INITIATION_IN_PROGRESS" ||
+        message === "PAYMENT_INITIATION_IN_PROGRESS")
+    ) {
+      throw new Error(
+        "Yêu cầu thanh toán đang được xử lý. Vui lòng chờ vài giây rồi thử lại.",
+      );
     }
 
     throw new Error(message);
@@ -140,7 +185,33 @@ export async function getPaymentStatusByBooking(
   token: string,
   bookingId: string,
 ): Promise<PaymentStatusResult> {
-  return requestApi<PaymentStatusResult>(`/payments/booking/${encodeURIComponent(bookingId)}/status`, {
-    token,
-  });
+  return requestApi<PaymentStatusResult>(
+    `/payments/booking/${encodeURIComponent(bookingId)}/status`,
+    {
+      token,
+    },
+  );
+}
+
+export async function verifyVnpayReturn(
+  queryString: string,
+): Promise<VnpayVerificationResult> {
+  const path = queryString
+    ? `/payments/webhooks/vnpay?${queryString}`
+    : "/payments/webhooks/vnpay";
+
+  return requestApi<VnpayVerificationResult>(path);
+}
+
+export async function completeMockPayment(
+  token: string,
+  attemptId: string,
+): Promise<MockPaymentCompletionResult> {
+  return requestApi<MockPaymentCompletionResult>(
+    `/payments/mock/${encodeURIComponent(attemptId)}/complete`,
+    {
+      token,
+      method: "POST",
+    },
+  );
 }

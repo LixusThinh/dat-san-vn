@@ -5,11 +5,11 @@ import { join } from 'path';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { AuthModule } from './auth/auth.module.js';
 import { WebhooksModule } from './webhooks/webhooks.module.js';
 import { VenueModule } from './venue/venue.module.js';
 import { FieldModule } from './field/field.module.js';
 import { BookingModule } from './booking/booking.module.js';
-import { AuthModule } from './auth/auth.module.js';
 import { UserModule } from './user/user.module.js';
 import { clerkConfig } from './config/clerk.config.js';
 import { QueuesModule } from './queues/queues.module.js';
@@ -18,6 +18,7 @@ import { ReviewModule } from './review/review.module';
 import { StaffModule } from './staff/staff.module.js';
 import { UploadModule } from './upload/upload.module.js';
 import { PaymentModule } from './payment/payment.module.js';
+import { RealtimeModule } from './realtime/realtime.module.js';
 
 const uploadStorageDriver =
   process.env.UPLOAD_STORAGE_DRIVER ??
@@ -86,6 +87,9 @@ const localUploadStaticModules =
 
     // Authentication
     AuthModule,
+
+    // Socket.IO realtime updates
+    RealtimeModule,
 
     // User management
     UserModule,

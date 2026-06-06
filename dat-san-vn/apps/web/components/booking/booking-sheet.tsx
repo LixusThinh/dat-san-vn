@@ -3,7 +3,8 @@
 import { useAuth } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, Clock3, Wallet } from "lucide-react";
+import { CalendarClock, Clock3, Copy, QrCode, Wallet } from "lucide-react";
+import type { PaymentProvider } from "@dat-san-vn/types";
 import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,7 +17,12 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { createPlayerBooking } from "@/lib/player-booking-api";
-import { createPayment } from "@/lib/player-payment-api";
+import {
+  createPayment,
+  getPaymentStatusByBooking,
+  type CreatePaymentResult,
+} from "@/lib/player-payment-api";
+import { getRealtimeSocket } from "@/lib/realtime-client";
 import {
   formatCurrency,
   formatTimeRange,
@@ -58,6 +64,10 @@ export function BookingSheet({
   const { getToken } = useAuth();
   const [open, setOpen] = useState(false);
   const [selectedSlotId, setSelectedSlotId] = useState(timeSlotId ?? "");
+  const [paymentProvider, setPaymentProvider] =
+    useState<PaymentProvider>("VNPAY");
+  const [manualPayment, setManualPayment] =
+    useState<CreatePaymentResult | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittingLabel, setSubmittingLabel] = useState("");
   const submittingRef = useRef(false);
@@ -95,6 +105,84 @@ export function BookingSheet({
     setSelectedSlotId(timeSlotId ?? "");
   }, [timeSlotId]);
 
+  useEffect(() => {
+    if (!manualPayment) return;
+
+    let cancelled = false;
+    const socket = getRealtimeSocket();
+    const handleConfirmed = (event: { bookingId?: string }) => {
+      if (event.bookingId !== manualPayment.bookingId) return;
+      toast({
+        title: "Thanh toán đã được xác nhận",
+        description: "Booking của bạn đã được xác nhận.",
+      });
+      setManualPayment(null);
+      setOpen(false);
+      router.push("/bookings");
+      router.refresh();
+    };
+    const handleCancelled = (event: { bookingId?: string }) => {
+      if (event.bookingId !== manualPayment.bookingId) return;
+      toast({
+        title: "Booking đã bị huỷ",
+        description: "Thanh toán MoMo thủ công chưa được xác nhận kịp thời.",
+        variant: "destructive",
+      });
+      setManualPayment(null);
+      setOpen(false);
+      router.push("/bookings");
+      router.refresh();
+    };
+
+    socket.on("booking.confirmed", handleConfirmed);
+    socket.on("booking.cancelled", handleCancelled);
+
+    const poll = async () => {
+      const token = await getToken();
+      if (!token || cancelled) return;
+
+      try {
+        const status = await getPaymentStatusByBooking(
+          token,
+          manualPayment.bookingId,
+        );
+        if (cancelled) return;
+
+        if (
+          status.payment?.status === "PAID" &&
+          status.bookingStatus === "CONFIRMED"
+        ) {
+          handleConfirmed({ bookingId: manualPayment.bookingId });
+        } else if (status.bookingStatus === "CANCELLED") {
+          handleCancelled({ bookingId: manualPayment.bookingId });
+        }
+      } catch {
+        // Realtime remains active; polling retries on the next interval.
+      }
+    };
+
+    void poll();
+    const interval = window.setInterval(() => {
+      void poll();
+    }, 3_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      socket.off("booking.confirmed", handleConfirmed);
+      socket.off("booking.cancelled", handleCancelled);
+    };
+  }, [getToken, manualPayment, router]);
+
+  useEffect(() => {
+    if (
+      availableSlots.length > 0 &&
+      !availableSlots.some((slot) => slot.id === selectedSlotId)
+    ) {
+      setSelectedSlotId(availableSlots[0]?.id ?? "");
+    }
+  }, [availableSlots, selectedSlotId]);
+
   function getIdempotencyKey() {
     if (idempotencyRef.current?.payloadSignature === payloadSignature) {
       return idempotencyRef.current.key;
@@ -113,6 +201,16 @@ export function BookingSheet({
       globalThis.crypto?.randomUUID?.() ??
       `payment-${Date.now()}-${Math.random().toString(36).slice(2)}`
     );
+  }
+
+  async function copyToClipboard(label: string, value?: string | number | null) {
+    if (value === undefined || value === null || value === "") return;
+
+    await navigator.clipboard.writeText(String(value));
+    toast({
+      title: "Đã sao chép",
+      description: `${label} đã được sao chép vào clipboard.`,
+    });
   }
 
   const handleBooking = async () => {
@@ -187,23 +285,34 @@ export function BookingSheet({
         return;
       }
 
-      // ── Real booking: initiate MoMo payment ──────────────────
+      // ── Real booking: initiate provider payment ──────────────
       setSubmittingLabel("Đang tạo thanh toán...");
 
       try {
         const paymentIdempotencyKey = generatePaymentIdempotencyKey();
         const paymentResult = await createPayment(
           token,
-          { bookingId: booking.id, provider: "MOMO" },
+          { bookingId: booking.id, provider: paymentProvider },
           { idempotencyKey: paymentIdempotencyKey },
         );
 
-        if (paymentResult.paymentUrl) {
+        if (paymentResult.provider === "MOMO_MANUAL") {
+          setManualPayment(paymentResult);
           toast({
-            title: "Đang chuyển hướng đến MoMo...",
-            description: "Bạn sẽ được chuyển đến trang thanh toán MoMo.",
+            title: "Đã tạo hướng dẫn thanh toán MoMo",
+            description:
+              "Vui lòng chuyển khoản đúng nội dung để chủ sân xác nhận.",
           });
-          // Full-page redirect to MoMo sandbox
+          return;
+        }
+
+        if (paymentResult.paymentUrl) {
+          const providerLabel =
+            paymentResult.provider === "VNPAY" ? "VNPay" : "MoMo";
+          toast({
+            title: `Đang chuyển hướng đến ${providerLabel}...`,
+            description: `Bạn sẽ được chuyển đến trang thanh toán ${providerLabel}.`,
+          });
           window.location.href = paymentResult.paymentUrl;
           return;
         }
@@ -255,14 +364,16 @@ export function BookingSheet({
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
-        <Button size="lg">Đặt sân ngay</Button>
+        <Button size="lg" className="w-full sm:w-auto">
+          Đặt sân ngay
+        </Button>
       </SheetTrigger>
       <SheetContent
         side="right"
-        className="flex flex-col gap-6 overflow-y-auto"
+        className="flex w-full flex-col gap-5 overflow-y-auto pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:max-w-lg sm:gap-6"
       >
         <SheetHeader>
-          <SheetTitle>Booking Sheet</SheetTitle>
+          <SheetTitle>Đặt sân</SheetTitle>
           <SheetDescription>
             Kiểm tra lại sân và khung giờ trước khi xác nhận booking.
           </SheetDescription>
@@ -298,10 +409,95 @@ export function BookingSheet({
 
           <div className="grid gap-3 rounded-[28px] border border-slate-200 bg-white p-5">
             <div className="text-sm font-semibold text-slate-900">
+              Phương thức thanh toán
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(["VNPAY", "MOMO_MANUAL"] as const).map((provider) => {
+                const isSelected = paymentProvider === provider;
+                return (
+                  <Button
+                    key={provider}
+                    type="button"
+                    variant={isSelected ? "default" : "secondary"}
+                    className="h-12 justify-center gap-2"
+                    onClick={() => setPaymentProvider(provider)}
+                  >
+                    {provider === "VNPAY" ? (
+                      <QrCode className="h-4 w-4" />
+                    ) : (
+                      <Wallet className="h-4 w-4" />
+                    )}
+                    {provider === "VNPAY" ? "VNPay QR" : "MoMo QR thủ công"}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+
+          {manualPayment ? (
+            <div className="grid gap-4 rounded-[28px] border border-pink-200 bg-pink-50 p-5">
+              <div>
+                <div className="text-sm font-semibold text-pink-950">
+                  MoMo QR thủ công
+                </div>
+                <p className="mt-1 text-xs leading-5 text-pink-800">
+                  Đây là thanh toán chuyển khoản thủ công. Booking chỉ được xác
+                  nhận sau khi chủ sân xác nhận đã nhận tiền.
+                </p>
+              </div>
+
+              {manualPayment.qrImageUrl ? (
+                <img
+                  src={manualPayment.qrImageUrl}
+                  alt="MoMo QR"
+                  className="mx-auto h-48 w-48 rounded-2xl border border-white bg-white object-contain p-2"
+                />
+              ) : (
+                <div className="rounded-2xl border border-dashed border-pink-200 bg-white/70 p-4 text-center text-sm text-pink-800">
+                  Chưa cấu hình ảnh QR. Vui lòng chuyển khoản theo số điện thoại
+                  và nội dung bên dưới.
+                </div>
+              )}
+
+              <div className="grid gap-2 text-sm">
+                <ManualPaymentRow
+                  label="Người nhận"
+                  value={manualPayment.receiverName}
+                />
+                <ManualPaymentRow
+                  label="Số MoMo"
+                  value={manualPayment.phone}
+                  onCopy={() =>
+                    copyToClipboard("Số MoMo", manualPayment.phone)
+                  }
+                />
+                <ManualPaymentRow
+                  label="Số tiền"
+                  value={formatCurrency(manualPayment.amount)}
+                  onCopy={() => copyToClipboard("Số tiền", manualPayment.amount)}
+                />
+                <ManualPaymentRow
+                  label="Nội dung"
+                  value={manualPayment.transferContent}
+                  onCopy={() =>
+                    copyToClipboard("Nội dung", manualPayment.transferContent)
+                  }
+                />
+              </div>
+
+              <p className="text-xs leading-5 text-pink-800">
+                {manualPayment.instructions ??
+                  "Quét QR MoMo và nhập đúng nội dung chuyển khoản. Chủ sân sẽ xác nhận sau khi nhận tiền."}
+              </p>
+            </div>
+          ) : null}
+
+          <div className="grid gap-3 rounded-[28px] border border-slate-200 bg-white p-5">
+            <div className="text-sm font-semibold text-slate-900">
               Chọn khung giờ
             </div>
             {availableSlots.length > 0 ? (
-              <div className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto pr-1">
+              <div className="grid max-h-72 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
                 {availableSlots.map((slot) => {
                   const isSelected = slot.id === selectedSlotId;
                   return (
@@ -309,7 +505,7 @@ export function BookingSheet({
                       key={slot.id}
                       type="button"
                       variant={isSelected ? "default" : "secondary"}
-                      className="h-auto justify-start px-3 py-2 text-left"
+                      className="h-auto min-h-14 justify-start whitespace-normal px-3 py-2 text-left"
                       onClick={() => setSelectedSlotId(slot.id)}
                     >
                       <span className="grid gap-0.5">
@@ -323,11 +519,11 @@ export function BookingSheet({
                 })}
               </div>
             ) : selectedSlotId ? (
-              <div className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto pr-1">
+              <div className="grid max-h-72 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
                 <Button
                   type="button"
                   variant="default"
-                  className="h-auto justify-start px-3 py-2 text-left"
+                  className="h-auto min-h-14 justify-start whitespace-normal px-3 py-2 text-left"
                 >
                   <span className="grid gap-0.5">
                     <span>{selectedSlotLabel}</span>
@@ -345,20 +541,60 @@ export function BookingSheet({
           </div>
         </div>
 
-        <SheetFooter>
-          <Button variant="secondary" onClick={() => setOpen(false)}>
+        <SheetFooter className="sticky bottom-0 -mx-6 border-t border-slate-200 bg-white/95 px-6 pb-[env(safe-area-inset-bottom)] pt-4 backdrop-blur sm:-mx-8 sm:px-8">
+          <Button
+            variant="secondary"
+            className="w-full sm:w-auto"
+            onClick={() => setOpen(false)}
+          >
             Để sau
           </Button>
           <Button
             onClick={handleBooking}
-            disabled={isSubmitting || !selectedSlotId}
+            disabled={isSubmitting || !selectedSlotId || Boolean(manualPayment)}
+            className="w-full whitespace-normal sm:w-auto"
           >
-            {isSubmitting
+            {manualPayment
+              ? "Đang chờ chủ sân xác nhận"
+              : isSubmitting
               ? submittingLabel || "Đang xử lý..."
               : "Đặt sân & Thanh toán"}
           </Button>
         </SheetFooter>
       </SheetContent>
     </Sheet>
+  );
+}
+
+function ManualPaymentRow({
+  label,
+  value,
+  onCopy,
+}: Readonly<{
+  label: string;
+  value?: string | number | null;
+  onCopy?: () => void;
+}>) {
+  return (
+    <div className="grid gap-2 rounded-2xl bg-white/80 p-3 sm:grid-cols-[7rem_1fr_auto] sm:items-center">
+      <span className="text-xs font-semibold uppercase text-pink-700">
+        {label}
+      </span>
+      <span className="min-w-0 break-words font-medium text-slate-950">
+        {value ?? "Chưa cấu hình"}
+      </span>
+      {onCopy ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="w-full gap-2 sm:w-auto"
+          onClick={onCopy}
+        >
+          <Copy className="h-4 w-4" />
+          Sao chép
+        </Button>
+      ) : null}
+    </div>
   );
 }

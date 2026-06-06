@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -26,8 +27,10 @@ import { PaymentConfig } from './payment.config.js';
 import { PaymentInitiationIdempotencyService } from './payment-initiation-idempotency.service.js';
 import { MomoPaymentProvider } from './providers/momo-payment.provider.js';
 import { PaymentProviderRegistry } from './providers/payment-provider.registry.js';
+import { VnpayPaymentProvider } from './providers/vnpay-payment.provider.js';
 import type { CreatePaymentDto } from './dto/index.js';
 import type { VerifiedPaymentWebhookResult } from './types/payment-provider.types.js';
+import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 
 const DEFAULT_CURRENCY = 'VND';
 
@@ -40,9 +43,10 @@ type PreparedPaymentAttempt =
       provider: PaymentProvider;
       amount: number;
       currency: string;
-      paymentUrl: string;
+      paymentUrl: string | null;
       status: PaymentAttemptStatus;
       expiresAt: Date | null;
+      rawCreateResponse?: Prisma.JsonValue | Prisma.InputJsonObject | null;
     }
   | {
       type: 'created';
@@ -65,7 +69,7 @@ type PersistWebhookEventResult = {
   processingStatus: PaymentWebhookProcessingStatus;
 };
 
-type MomoWebhookAttempt = Prisma.PaymentAttemptGetPayload<{
+type PaymentFinalizationAttempt = Prisma.PaymentAttemptGetPayload<{
   include: {
     payment: {
       include: {
@@ -83,6 +87,11 @@ type MomoWebhookAttempt = Prisma.PaymentAttemptGetPayload<{
   };
 }>;
 
+type PaymentFinalizationResult =
+  | { type: 'finalized' }
+  | { type: 'already_finalized' }
+  | { type: 'requires_reconciliation'; reason: string };
+
 @Injectable()
 export class PaymentService {
   private readonly logger = new Logger(PaymentService.name);
@@ -94,12 +103,15 @@ export class PaymentService {
     private readonly providerRegistry: PaymentProviderRegistry,
     private readonly paymentIdempotencyService: PaymentInitiationIdempotencyService,
     private readonly momoPaymentProvider: MomoPaymentProvider,
+    private readonly vnpayPaymentProvider: VnpayPaymentProvider,
+    private readonly realtimeGateway: RealtimeGateway,
   ) {}
 
   async createPaymentForBooking(
     userId: string,
     dto: CreatePaymentDto,
     idempotencyKey?: string,
+    clientIp?: string,
   ) {
     const idempotency = await this.paymentIdempotencyService.startOrGet(
       userId,
@@ -122,7 +134,7 @@ export class PaymentService {
     }
 
     if (idempotency.type === 'unavailable') {
-      return this.createPaymentForBookingOnce(userId, dto);
+      return this.createPaymentForBookingOnce(userId, dto, undefined, clientIp);
     }
 
     try {
@@ -130,6 +142,7 @@ export class PaymentService {
         userId,
         dto,
         idempotency.context,
+        clientIp,
       );
       await this.paymentIdempotencyService.saveSuccess(
         idempotency.context,
@@ -151,6 +164,7 @@ export class PaymentService {
       cacheKey: string;
       payloadHash: string;
     },
+    clientIp?: string,
   ) {
     const providerService = this.providerRegistry.getProvider(dto.provider);
     const prepared = await this.preparePaymentAttempt(userId, dto);
@@ -185,6 +199,7 @@ export class PaymentService {
         providerRequestId: prepared.providerRequestId,
         returnUrl: prepared.returnUrl,
         webhookUrl: prepared.webhookUrl,
+        clientIp,
       });
     } catch (error) {
       await this.markProviderCreationFailed(prepared, error);
@@ -200,6 +215,10 @@ export class PaymentService {
       prepared,
       providerResult,
     );
+
+    if (finalized.provider === PaymentProvider.MOMO_MANUAL) {
+      await this.emitManualPaymentPendingEvents(finalized.bookingId);
+    }
 
     return this.buildPaymentInitiationResponse(
       finalized,
@@ -266,12 +285,86 @@ export class PaymentService {
     );
   }
 
+  async completeMockPaymentAttempt(userId: string, attemptId: string) {
+    this.assertMockPaymentCompletionEnabled();
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const attempt = await tx.paymentAttempt.findUnique({
+        where: { id: attemptId },
+        include: {
+          payment: {
+            include: {
+              booking: {
+                include: {
+                  bookingSlots: {
+                    include: {
+                      venueSlot: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      if (!attempt || attempt.payment.userId !== userId) {
+        throw new NotFoundException('Payment attempt not found');
+      }
+
+      if (!this.isMockPaymentAttempt(attempt)) {
+        throw new BadRequestException(
+          'Payment attempt is not a local mock payment attempt',
+        );
+      }
+
+      const finalization = await this.finalizeSuccessfulPaymentAttempt(
+        tx,
+        attempt,
+        {
+          expectedProvider: attempt.provider,
+          providerTransactionId: `MOCK-${attempt.id}`,
+        },
+      );
+
+      if (finalization.type === 'requires_reconciliation') {
+        throw new ConflictException(finalization.reason);
+      }
+
+      return {
+        finalization,
+        attemptId: attempt.id,
+        paymentId: attempt.paymentId,
+        bookingId: attempt.payment.bookingId,
+        provider: attempt.provider,
+      };
+    });
+
+    return success(
+      {
+        attemptId: result.attemptId,
+        paymentId: result.paymentId,
+        bookingId: result.bookingId,
+        provider: result.provider,
+        finalizationStatus: result.finalization.type,
+      },
+      result.finalization.type === 'already_finalized'
+        ? 'Mock payment was already completed'
+        : 'Mock payment completed successfully',
+    );
+  }
+
   async processPaymentWebhook(
     provider: PaymentProvider,
     rawBody: Buffer,
     body: unknown,
     headers: Record<string, string | string[] | undefined>,
+    query: Record<string, string | string[] | undefined> = {},
   ) {
+    if (provider === PaymentProvider.VNPAY) {
+      return this.processVnpayPaymentWebhook(rawBody, body, headers, query);
+    }
+
     if (provider !== PaymentProvider.MOMO) {
       throw new NotImplementedException(
         `${provider} webhook processing is not implemented`,
@@ -389,12 +482,125 @@ export class PaymentService {
     });
 
     if (verified.resultCode === 0) {
-      await this.finalizeSuccessfulMomoWebhook(verified, persistedEvent.eventId);
+      await this.finalizeSuccessfulMomoWebhook(
+        verified,
+        persistedEvent.eventId,
+      );
     }
 
     this.logger.log(
       `Accepted MoMo IPN status=${persistedEvent.type} attemptId=${attempt.id} orderId=${verified.providerOrderId} requestId=${verified.providerRequestId ?? 'unknown'} resultCode=${verified.resultCode ?? 'unknown'} processingStatus=${processingStatus}`,
     );
+  }
+
+  private async processVnpayPaymentWebhook(
+    rawBody: Buffer,
+    body: unknown,
+    headers: Record<string, string | string[] | undefined>,
+    query: Record<string, string | string[] | undefined>,
+  ) {
+    const verified = await this.vnpayPaymentProvider.verifyWebhook({
+      provider: PaymentProvider.VNPAY,
+      rawBody,
+      body,
+      headers,
+      query,
+    });
+
+    if (!verified.valid) {
+      this.logger.warn(
+        `Rejected VNPay callback invalid_signature txnRef=${verified.providerOrderId || 'unknown'} responseCode=${verified.resultCode ?? 'unknown'}`,
+      );
+      return this.buildVnpayIpnResponse('97', 'Invalid signature');
+    }
+
+    const attempt = await this.prisma.paymentAttempt.findFirst({
+      where: {
+        provider: PaymentProvider.VNPAY,
+        providerOrderId: verified.providerOrderId,
+      },
+      include: {
+        payment: {
+          include: {
+            booking: {
+              include: {
+                bookingSlots: {
+                  include: {
+                    venueSlot: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!attempt) {
+      this.logger.warn(
+        `Rejected VNPay callback unknown_attempt txnRef=${verified.providerOrderId} responseCode=${verified.resultCode ?? 'unknown'}`,
+      );
+      return this.buildVnpayIpnResponse('01', 'Order not found');
+    }
+
+    if (verified.partnerCode !== this.paymentConfig.getVnpaySandboxConfig().tmnCode) {
+      this.logger.warn(
+        `Rejected VNPay callback tmn_mismatch attemptId=${attempt.id} txnRef=${verified.providerOrderId}`,
+      );
+      return this.buildVnpayIpnResponse('97', 'Invalid signature');
+    }
+
+    if (!this.webhookAmountMatches(verified, attempt)) {
+      await this.persistWebhookEvent({
+        verified,
+        attemptId: attempt.id,
+        processingStatus: PaymentWebhookProcessingStatus.AMOUNT_MISMATCH,
+        signatureVerified: true,
+      });
+      this.logger.warn(
+        `Rejected VNPay callback amount_mismatch attemptId=${attempt.id} txnRef=${verified.providerOrderId}`,
+      );
+      return this.buildVnpayIpnResponse('04', 'Invalid amount');
+    }
+
+    const persistedEvent = await this.persistWebhookEvent({
+      verified,
+      attemptId: attempt.id,
+      processingStatus: verified.isSuccess
+        ? PaymentWebhookProcessingStatus.RECEIVED
+        : PaymentWebhookProcessingStatus.IGNORED,
+      signatureVerified: true,
+    });
+
+    if (verified.isSuccess) {
+      const result = await this.finalizeSuccessfulVnpayWebhook(
+        verified,
+        persistedEvent.eventId,
+      );
+
+      if (result === 'requires_reconciliation') {
+        return this.buildVnpayIpnResponse('99', 'Confirm failed');
+      }
+
+      if (result === 'finalized') {
+        await this.emitPaymentSuccessEvents(verified, PaymentProvider.VNPAY);
+      }
+
+      this.logger.log(
+        `Accepted VNPay success callback status=${persistedEvent.type} attemptId=${attempt.id} txnRef=${verified.providerOrderId} transactionNo=${verified.providerTransactionId ?? 'unknown'}`,
+      );
+      return this.buildVnpayIpnResponse('00', 'Confirm Success');
+    }
+
+    await this.markFailedVnpayPaymentAttempt(
+      verified,
+      persistedEvent.eventId,
+      attempt,
+    );
+    this.logger.log(
+      `Accepted VNPay failed callback status=${persistedEvent.type} attemptId=${attempt.id} txnRef=${verified.providerOrderId} responseCode=${verified.resultCode ?? 'unknown'}`,
+    );
+    return this.buildVnpayIpnResponse('00', 'Confirm Success');
   }
 
   private async preparePaymentAttempt(
@@ -464,17 +670,17 @@ export class PaymentService {
           paymentId: payment.id,
           provider: dto.provider,
           status: {
-            in: [
-              PaymentAttemptStatus.PENDING,
-              PaymentAttemptStatus.PROCESSING,
-            ],
+            in: [PaymentAttemptStatus.PENDING, PaymentAttemptStatus.PROCESSING],
           },
           expiresAt: { gt: now },
         },
         orderBy: { createdAt: 'desc' },
       });
 
-      if (inFlightAttempt?.paymentUrl) {
+      if (
+        inFlightAttempt?.paymentUrl ||
+        (inFlightAttempt && dto.provider === PaymentProvider.MOMO_MANUAL)
+      ) {
         return {
           type: 'reused',
           paymentId: payment.id,
@@ -486,6 +692,7 @@ export class PaymentService {
           paymentUrl: inFlightAttempt.paymentUrl,
           status: inFlightAttempt.status,
           expiresAt: inFlightAttempt.expiresAt,
+          rawCreateResponse: inFlightAttempt.rawCreateResponse,
         };
       }
 
@@ -526,14 +733,21 @@ export class PaymentService {
   private async finalizeProviderCreation(
     prepared: Extract<PreparedPaymentAttempt, { type: 'created' }>,
     providerResult: Awaited<
-      ReturnType<ReturnType<PaymentProviderRegistry['getProvider']>['createPaymentAttempt']>
+      ReturnType<
+        ReturnType<
+          PaymentProviderRegistry['getProvider']
+        >['createPaymentAttempt']
+      >
     >,
   ) {
     return this.prisma.$transaction(async (tx) => {
       const attempt = await tx.paymentAttempt.update({
         where: { id: prepared.attemptId },
         data: {
-          status: PaymentAttemptStatus.PROCESSING,
+          status:
+            prepared.provider === PaymentProvider.MOMO_MANUAL
+              ? PaymentAttemptStatus.PENDING
+              : PaymentAttemptStatus.PROCESSING,
           paymentUrl: providerResult.paymentUrl,
           rawCreateResponse: providerResult.rawProviderResponse,
         },
@@ -561,9 +775,10 @@ export class PaymentService {
         provider: attempt.provider,
         amount: Number(attempt.amount),
         currency: attempt.currency,
-        paymentUrl: attempt.paymentUrl ?? providerResult.paymentUrl,
+        paymentUrl: attempt.paymentUrl ?? providerResult.paymentUrl ?? null,
         status: attempt.status,
         expiresAt: attempt.expiresAt,
+        rawCreateResponse: providerResult.rawProviderResponse,
       };
     });
   }
@@ -656,103 +871,41 @@ export class PaymentService {
         return 'already_finalized' as const;
       }
 
-      const reconciliationReason = this.getMomoReconciliationReason(
-        verified,
+      const finalization = await this.finalizeSuccessfulPaymentAttempt(
+        tx,
         attempt,
+        {
+          expectedProvider: PaymentProvider.MOMO,
+          providerTransactionId: verified.providerTransactionId,
+        },
       );
 
-      if (reconciliationReason) {
+      if (finalization.type === 'already_finalized') {
+        await tx.paymentWebhookEvent.update({
+          where: { id: eventId },
+          data: {
+            attemptId: attempt.id,
+            processingStatus: PaymentWebhookProcessingStatus.PROCESSED,
+            processedAt: new Date(),
+          },
+        });
+
+        return 'already_finalized' as const;
+      }
+
+      if (finalization.type === 'requires_reconciliation') {
         await this.markMomoWebhookRequiresReconciliation(
           tx,
           verified,
           attempt,
           eventId,
-          reconciliationReason,
+          finalization.reason,
         );
 
         return 'requires_reconciliation' as const;
       }
 
       const now = new Date();
-      const slotIds = attempt.payment.booking.bookingSlots.map(
-        (bookingSlot) => bookingSlot.venueSlotId,
-      );
-
-      const attemptUpdate = await tx.paymentAttempt.updateMany({
-        where: {
-          id: attempt.id,
-          provider: PaymentProvider.MOMO,
-          status: {
-            in: [
-              PaymentAttemptStatus.PENDING,
-              PaymentAttemptStatus.PROCESSING,
-            ],
-          },
-        },
-        data: {
-          status: PaymentAttemptStatus.PAID,
-          providerTransactionId: verified.providerTransactionId,
-          paidAt: now,
-          failedAt: null,
-          failureCode: null,
-          failureMessage: null,
-        },
-      });
-
-      if (attemptUpdate.count !== 1) {
-        throw new Error('MoMo webhook race: payment attempt update lost guard');
-      }
-
-      const paymentUpdate = await tx.payment.updateMany({
-        where: {
-          id: attempt.paymentId,
-          status: PaymentStatus.PENDING,
-          provider: PaymentProvider.MOMO,
-        },
-        data: {
-          status: PaymentStatus.PAID,
-          transactionId: verified.providerTransactionId,
-          paidAt: now,
-          failedAt: null,
-          failureCode: null,
-          failureMessage: null,
-          version: { increment: 1 },
-        },
-      });
-
-      if (paymentUpdate.count !== 1) {
-        throw new Error('MoMo webhook race: payment update lost guard');
-      }
-
-      const bookingUpdate = await tx.booking.updateMany({
-        where: {
-          id: attempt.payment.bookingId,
-          status: BookingStatus.PENDING,
-        },
-        data: {
-          status: BookingStatus.CONFIRMED,
-          version: { increment: 1 },
-        },
-      });
-
-      if (bookingUpdate.count !== 1) {
-        throw new Error('MoMo webhook race: booking update lost guard');
-      }
-
-      const slotUpdate = await tx.venueSlot.updateMany({
-        where: {
-          id: { in: slotIds },
-          status: SlotStatus.LOCKED,
-        },
-        data: {
-          status: SlotStatus.BOOKED,
-          version: { increment: 1 },
-        },
-      });
-
-      if (slotUpdate.count !== slotIds.length) {
-        throw new Error('MoMo webhook race: slot update lost guard');
-      }
 
       await tx.paymentWebhookEvent.update({
         where: { id: eventId },
@@ -771,6 +924,288 @@ export class PaymentService {
         `MoMo IPN requires reconciliation orderId=${verified.providerOrderId} requestId=${verified.providerRequestId ?? 'unknown'} transId=${verified.providerTransactionId ?? 'unknown'}`,
       );
     }
+
+    if (result === 'finalized') {
+      await this.emitPaymentSuccessEvents(verified, PaymentProvider.MOMO);
+    }
+  }
+
+  private async finalizeSuccessfulVnpayWebhook(
+    verified: VerifiedPaymentWebhookResult,
+    eventId: string,
+  ) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const attempt = await tx.paymentAttempt.findFirst({
+        where: {
+          provider: PaymentProvider.VNPAY,
+          providerOrderId: verified.providerOrderId,
+        },
+        include: {
+          payment: {
+            include: {
+              booking: {
+                include: {
+                  bookingSlots: {
+                    include: {
+                      venueSlot: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      if (!attempt) {
+        await tx.paymentWebhookEvent.update({
+          where: { id: eventId },
+          data: {
+            processingStatus: PaymentWebhookProcessingStatus.FAILED,
+            processedAt: new Date(),
+          },
+        });
+
+        return 'unknown_attempt' as const;
+      }
+
+      if (this.isAlreadyFinalized(attempt)) {
+        await tx.paymentWebhookEvent.update({
+          where: { id: eventId },
+          data: {
+            attemptId: attempt.id,
+            processingStatus: PaymentWebhookProcessingStatus.PROCESSED,
+            processedAt: new Date(),
+          },
+        });
+
+        return 'already_finalized' as const;
+      }
+
+      const finalization = await this.finalizeSuccessfulPaymentAttempt(
+        tx,
+        attempt,
+        {
+          expectedProvider: PaymentProvider.VNPAY,
+          providerTransactionId: verified.providerTransactionId,
+        },
+      );
+
+      if (finalization.type === 'already_finalized') {
+        await tx.paymentWebhookEvent.update({
+          where: { id: eventId },
+          data: {
+            attemptId: attempt.id,
+            processingStatus: PaymentWebhookProcessingStatus.PROCESSED,
+            processedAt: new Date(),
+          },
+        });
+
+        return 'already_finalized' as const;
+      }
+
+      if (finalization.type === 'requires_reconciliation') {
+        await this.markVnpayWebhookRequiresReconciliation(
+          tx,
+          verified,
+          attempt,
+          eventId,
+          finalization.reason,
+        );
+
+        return 'requires_reconciliation' as const;
+      }
+
+      await tx.paymentWebhookEvent.update({
+        where: { id: eventId },
+        data: {
+          attemptId: attempt.id,
+          processingStatus: PaymentWebhookProcessingStatus.PROCESSED,
+          processedAt: new Date(),
+        },
+      });
+
+      return 'finalized' as const;
+    });
+
+    if (result === 'requires_reconciliation') {
+      this.logger.warn(
+        `VNPay callback requires reconciliation txnRef=${verified.providerOrderId} transactionNo=${verified.providerTransactionId ?? 'unknown'}`,
+      );
+    }
+
+    return result;
+  }
+
+  private async emitPaymentSuccessEvents(
+    verified: VerifiedPaymentWebhookResult,
+    provider: PaymentProvider,
+  ) {
+    const attempt = await this.prisma.paymentAttempt.findFirst({
+      where: {
+        provider,
+        providerOrderId: verified.providerOrderId,
+      },
+      include: {
+        payment: {
+          include: {
+            booking: {
+              include: {
+                bookingSlots: {
+                  include: {
+                    venueSlot: {
+                      select: { id: true, fieldId: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!attempt) {
+      return;
+    }
+
+    const booking = attempt.payment.booking;
+    const ownerIds = await this.getVenueOwnerIds(booking.venueId);
+    const updatedAt = new Date();
+    const basePayload = {
+      bookingId: booking.id,
+      venueId: booking.venueId,
+      userId: booking.userId,
+      ownerIds,
+      updatedAt,
+    };
+
+    this.realtimeGateway.emitPaymentPaid({
+      ...basePayload,
+      paymentId: attempt.paymentId,
+      attemptId: attempt.id,
+      status: PaymentStatus.PAID,
+      provider,
+      paidAt: attempt.paidAt,
+    });
+
+    this.realtimeGateway.emitBookingConfirmed({
+      ...basePayload,
+      status: BookingStatus.CONFIRMED,
+    });
+
+    for (const bookingSlot of booking.bookingSlots) {
+      this.realtimeGateway.emitSlotBooked({
+        ...basePayload,
+        fieldId: bookingSlot.venueSlot.fieldId,
+        slotId: bookingSlot.venueSlot.id,
+        status: SlotStatus.BOOKED,
+      });
+    }
+  }
+
+  private async emitManualPaymentPendingEvents(bookingId: string) {
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        bookingSlots: {
+          include: {
+            venueSlot: {
+              select: { id: true, fieldId: true, status: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!booking) {
+      return;
+    }
+
+    const ownerIds = await this.getVenueOwnerIds(booking.venueId);
+    const updatedAt = new Date();
+
+    this.realtimeGateway.emitBookingCreated({
+      bookingId: booking.id,
+      venueId: booking.venueId,
+      userId: booking.userId,
+      ownerIds,
+      status: booking.status,
+      totalPrice: Number(booking.totalPrice),
+      expiresAt: booking.expiresAt,
+      updatedAt,
+    });
+
+    for (const bookingSlot of booking.bookingSlots) {
+      if (bookingSlot.venueSlot.status !== SlotStatus.LOCKED) {
+        continue;
+      }
+
+      this.realtimeGateway.emitSlotLocked({
+        bookingId: booking.id,
+        venueId: booking.venueId,
+        fieldId: bookingSlot.venueSlot.fieldId,
+        userId: booking.userId,
+        ownerIds,
+        slotId: bookingSlot.venueSlot.id,
+        status: SlotStatus.LOCKED,
+        updatedAt,
+      });
+    }
+  }
+
+  private async markFailedVnpayPaymentAttempt(
+    verified: VerifiedPaymentWebhookResult,
+    eventId: string,
+    attempt: PaymentFinalizationAttempt,
+  ) {
+    const now = new Date();
+    const failureCode = `VNPAY_${verified.resultCode ?? 'FAILED'}`;
+    const failureMessage = verified.message ?? 'VNPay reported failed payment';
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.paymentAttempt.updateMany({
+        where: {
+          id: attempt.id,
+          status: {
+            in: [PaymentAttemptStatus.PENDING, PaymentAttemptStatus.PROCESSING],
+          },
+        },
+        data: {
+          status: PaymentAttemptStatus.FAILED,
+          providerTransactionId:
+            verified.providerTransactionId ?? attempt.providerTransactionId,
+          failedAt: now,
+          failureCode,
+          failureMessage,
+        },
+      });
+
+      await tx.payment.updateMany({
+        where: {
+          id: attempt.paymentId,
+          status: PaymentStatus.PENDING,
+        },
+        data: {
+          status: PaymentStatus.FAILED,
+          transactionId:
+            verified.providerTransactionId ?? attempt.providerTransactionId,
+          failedAt: now,
+          failureCode,
+          failureMessage,
+          version: { increment: 1 },
+        },
+      });
+
+      await tx.paymentWebhookEvent.update({
+        where: { id: eventId },
+        data: {
+          attemptId: attempt.id,
+          processingStatus: PaymentWebhookProcessingStatus.PROCESSED,
+          processedAt: now,
+        },
+      });
+    });
   }
 
   private async persistWebhookEvent(input: {
@@ -785,8 +1220,7 @@ export class PaymentService {
           attemptId: input.attemptId,
           provider: input.verified.provider,
           providerOrderId: input.verified.providerOrderId || null,
-          providerTransactionId:
-            input.verified.providerTransactionId || null,
+          providerTransactionId: input.verified.providerTransactionId || null,
           providerEventId: input.verified.providerEventId || null,
           payloadHash: input.verified.payloadHash,
           signatureVerified: input.signatureVerified,
@@ -829,7 +1263,114 @@ export class PaymentService {
     }
   }
 
-  private isAlreadyFinalized(attempt: MomoWebhookAttempt) {
+  private async finalizeSuccessfulPaymentAttempt(
+    tx: Prisma.TransactionClient,
+    attempt: PaymentFinalizationAttempt,
+    input: {
+      expectedProvider: PaymentProvider;
+      providerTransactionId?: string | null;
+    },
+  ): Promise<PaymentFinalizationResult> {
+    if (this.isAlreadyFinalized(attempt)) {
+      return { type: 'already_finalized' };
+    }
+
+    const reconciliationReason = this.getPaymentFinalizationBlockReason(
+      attempt,
+      input.expectedProvider,
+    );
+
+    if (reconciliationReason) {
+      return { type: 'requires_reconciliation', reason: reconciliationReason };
+    }
+
+    const now = new Date();
+    const slotIds = attempt.payment.booking.bookingSlots.map(
+      (bookingSlot) => bookingSlot.venueSlotId,
+    );
+
+    const attemptUpdate = await tx.paymentAttempt.updateMany({
+      where: {
+        id: attempt.id,
+        provider: input.expectedProvider,
+        status: {
+          in: [PaymentAttemptStatus.PENDING, PaymentAttemptStatus.PROCESSING],
+        },
+      },
+      data: {
+        status: PaymentAttemptStatus.PAID,
+        providerTransactionId:
+          input.providerTransactionId ?? attempt.providerTransactionId,
+        paidAt: now,
+        failedAt: null,
+        failureCode: null,
+        failureMessage: null,
+      },
+    });
+
+    if (attemptUpdate.count !== 1) {
+      throw new Error(
+        'Payment finalization race: payment attempt update lost guard',
+      );
+    }
+
+    const paymentUpdate = await tx.payment.updateMany({
+      where: {
+        id: attempt.paymentId,
+        status: PaymentStatus.PENDING,
+        provider: input.expectedProvider,
+      },
+      data: {
+        status: PaymentStatus.PAID,
+        transactionId:
+          input.providerTransactionId ?? attempt.providerTransactionId,
+        paidAt: now,
+        failedAt: null,
+        failureCode: null,
+        failureMessage: null,
+        version: { increment: 1 },
+      },
+    });
+
+    if (paymentUpdate.count !== 1) {
+      throw new Error('Payment finalization race: payment update lost guard');
+    }
+
+    const bookingUpdate = await tx.booking.updateMany({
+      where: {
+        id: attempt.payment.bookingId,
+        status: BookingStatus.PENDING,
+      },
+      data: {
+        status: BookingStatus.CONFIRMED,
+        confirmedAt: now,
+        version: { increment: 1 },
+      },
+    });
+
+    if (bookingUpdate.count !== 1) {
+      throw new Error('Payment finalization race: booking update lost guard');
+    }
+
+    const slotUpdate = await tx.venueSlot.updateMany({
+      where: {
+        id: { in: slotIds },
+        status: SlotStatus.LOCKED,
+      },
+      data: {
+        status: SlotStatus.BOOKED,
+        version: { increment: 1 },
+      },
+    });
+
+    if (slotUpdate.count !== slotIds.length) {
+      throw new Error('Payment finalization race: slot update lost guard');
+    }
+
+    return { type: 'finalized' };
+  }
+
+  private isAlreadyFinalized(attempt: PaymentFinalizationAttempt) {
     const booking = attempt.payment.booking;
     const allSlotsBooked =
       booking.bookingSlots.length > 0 &&
@@ -846,9 +1387,9 @@ export class PaymentService {
     );
   }
 
-  private getMomoReconciliationReason(
-    verified: VerifiedPaymentWebhookResult,
-    attempt: MomoWebhookAttempt,
+  private getPaymentFinalizationBlockReason(
+    attempt: PaymentFinalizationAttempt,
+    expectedProvider: PaymentProvider,
   ) {
     const booking = attempt.payment.booking;
     const resolvedExpiresAt = this.resolveAttemptExpiresAt(
@@ -856,12 +1397,8 @@ export class PaymentService {
       booking.createdAt,
     );
 
-    if (attempt.provider !== PaymentProvider.MOMO) {
+    if (attempt.provider !== expectedProvider) {
       return 'PAYMENT_RECONCILIATION_PROVIDER_MISMATCH';
-    }
-
-    if (!this.webhookAmountMatches(verified, attempt)) {
-      return 'PAYMENT_RECONCILIATION_AMOUNT_MISMATCH';
     }
 
     if (
@@ -871,7 +1408,7 @@ export class PaymentService {
       return `PAYMENT_RECONCILIATION_ATTEMPT_${attempt.status}`;
     }
 
-    if (attempt.payment.provider !== PaymentProvider.MOMO) {
+    if (attempt.payment.provider !== expectedProvider) {
       return 'PAYMENT_RECONCILIATION_PAYMENT_PROVIDER_MISMATCH';
     }
 
@@ -905,7 +1442,7 @@ export class PaymentService {
   private async markMomoWebhookRequiresReconciliation(
     tx: Prisma.TransactionClient,
     verified: VerifiedPaymentWebhookResult,
-    attempt: MomoWebhookAttempt,
+    attempt: PaymentFinalizationAttempt,
     eventId: string,
     reason: string,
   ) {
@@ -952,14 +1489,66 @@ export class PaymentService {
     });
   }
 
+  private async markVnpayWebhookRequiresReconciliation(
+    tx: Prisma.TransactionClient,
+    verified: VerifiedPaymentWebhookResult,
+    attempt: PaymentFinalizationAttempt,
+    eventId: string,
+    reason: string,
+  ) {
+    const now = new Date();
+    const message =
+      'VNPay reported successful payment, but booking could not be safely confirmed automatically';
+
+    await tx.paymentAttempt.update({
+      where: { id: attempt.id },
+      data: {
+        status:
+          attempt.status === PaymentAttemptStatus.PAID
+            ? PaymentAttemptStatus.PAID
+            : PaymentAttemptStatus.REQUIRES_RECONCILIATION,
+        providerTransactionId:
+          verified.providerTransactionId ?? attempt.providerTransactionId,
+        failedAt: now,
+        failureCode: reason,
+        failureMessage: message,
+      },
+    });
+
+    await tx.payment.update({
+      where: { id: attempt.paymentId },
+      data: {
+        status:
+          attempt.payment.status === PaymentStatus.PAID
+            ? PaymentStatus.PAID
+            : PaymentStatus.FAILED,
+        failedAt: now,
+        failureCode: reason,
+        failureMessage: message,
+        version: { increment: 1 },
+      },
+    });
+
+    await tx.paymentWebhookEvent.update({
+      where: { id: eventId },
+      data: {
+        attemptId: attempt.id,
+        processingStatus: PaymentWebhookProcessingStatus.FAILED,
+        processedAt: now,
+      },
+    });
+  }
+
   private webhookAmountMatches(
     verified: VerifiedPaymentWebhookResult,
-    attempt: MomoWebhookAttempt,
+    attempt: PaymentFinalizationAttempt,
   ) {
     const webhookAmount = Math.trunc(verified.amount);
     const attemptAmount = Math.trunc(Number(attempt.amount));
     const paymentAmount = Math.trunc(Number(attempt.payment.amount));
-    const bookingAmount = Math.trunc(Number(attempt.payment.booking.totalPrice));
+    const bookingAmount = Math.trunc(
+      Number(attempt.payment.booking.totalPrice),
+    );
 
     return (
       webhookAmount === attemptAmount &&
@@ -972,6 +1561,10 @@ export class PaymentService {
     result: Extract<PreparedPaymentAttempt, { type: 'reused' }>,
     message: string,
   ) {
+    const manualPayment = this.extractManualPaymentResponse(
+      result.rawCreateResponse,
+    );
+
     return success(
       {
         paymentId: result.paymentId,
@@ -983,10 +1576,46 @@ export class PaymentService {
         paymentUrl: result.paymentUrl,
         status: result.status,
         expiresAt: result.expiresAt,
+        ...(manualPayment ?? {}),
       },
       message,
       201,
     );
+  }
+
+  private extractManualPaymentResponse(
+    raw: Prisma.JsonValue | Prisma.InputJsonObject | null | undefined,
+  ) {
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      Array.isArray(raw) ||
+      !('manual' in raw) ||
+      raw.manual !== true
+    ) {
+      return null;
+    }
+
+    return {
+      receiverName: this.optionalJsonString(raw.receiverName),
+      phone: this.optionalJsonString(raw.phone),
+      transferContent: this.optionalJsonString(raw.transferContent),
+      qrImageUrl: this.optionalJsonString(raw.qrImageUrl),
+      instructions: this.optionalJsonString(raw.instructions),
+    };
+  }
+
+  private buildVnpayIpnResponse(RspCode: string, Message: string) {
+    return { RspCode, Message };
+  }
+
+  private async getVenueOwnerIds(venueId: string) {
+    const owners = await this.prisma.venueOwner.findMany({
+      where: { venueId, status: 'APPROVED' },
+      select: { userId: true },
+    });
+
+    return owners.map((owner) => owner.userId);
   }
 
   private async getOrCreatePaymentAggregate(
@@ -1045,7 +1674,8 @@ export class PaymentService {
   }
 
   private toPaymentMethod(provider: PaymentProvider) {
-    return provider === PaymentProvider.MOMO
+    return provider === PaymentProvider.MOMO ||
+      provider === PaymentProvider.MOMO_MANUAL
       ? PaymentMethod.MOMO
       : PaymentMethod.VNPAY;
   }
@@ -1070,21 +1700,17 @@ export class PaymentService {
       'BOOKING_EXPIRATION_MINUTES',
       15,
     );
-    return new Date(
-      bookingCreatedAt.getTime() + expirationMinutes * 60 * 1000,
-    );
+    return new Date(bookingCreatedAt.getTime() + expirationMinutes * 60 * 1000);
   }
 
   private buildReturnUrl(provider: PaymentProvider, bookingId: string) {
-    const baseUrl =
-      this.paymentConfig.getReturnBaseUrl();
+    const baseUrl = this.paymentConfig.getReturnBaseUrl();
 
     return `${this.trimTrailingSlash(baseUrl)}/payments/return?bookingId=${encodeURIComponent(bookingId)}`;
   }
 
   private buildWebhookUrl(provider: PaymentProvider) {
-    const baseUrl =
-      this.paymentConfig.getWebhookBaseUrl();
+    const baseUrl = this.paymentConfig.getWebhookBaseUrl();
 
     return `${this.trimTrailingSlash(baseUrl)}/payments/webhooks/${provider.toLowerCase()}`;
   }
@@ -1115,5 +1741,44 @@ export class PaymentService {
 
   private getErrorMessage(error: unknown) {
     return error instanceof Error ? error.message : String(error);
+  }
+
+  private optionalJsonString(value: unknown) {
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  }
+
+  private assertMockPaymentCompletionEnabled() {
+    const nodeEnv = this.configService.get<string>('NODE_ENV', 'development');
+
+    if (nodeEnv === 'production') {
+      throw new ForbiddenException(
+        'Mock payment completion is disabled in production',
+      );
+    }
+
+    if (!this.paymentConfig.isMockCompletionEnabled()) {
+      throw new ForbiddenException(
+        'Mock payment completion is disabled. Set ENABLE_MOCK_PAYMENT=true in development to enable it.',
+      );
+    }
+  }
+
+  private isMockPaymentAttempt(attempt: {
+    rawCreateResponse: Prisma.JsonValue | null;
+    paymentUrl?: string | null;
+  }) {
+    const raw = attempt.rawCreateResponse;
+
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      'mock' in raw &&
+      raw.mock === true
+    ) {
+      return true;
+    }
+
+    return attempt.paymentUrl?.includes('mockPayment=true') === true;
   }
 }

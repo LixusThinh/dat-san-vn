@@ -7,15 +7,16 @@ import {
   HttpCode,
   HttpStatus,
   InternalServerErrorException,
-  NotImplementedException,
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
+  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import { PaymentProvider } from '@prisma/client';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ClerkAuthGuard } from '../auth/guards/clerk-auth.guard.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
@@ -34,12 +35,14 @@ export class PaymentController {
   createPayment(
     @Body() dto: CreatePaymentDto,
     @CurrentUser() user: AuthUser,
+    @Req() request: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.paymentService.createPaymentForBooking(
       user.id,
       dto,
       idempotencyKey,
+      this.getClientIp(request),
     );
   }
 
@@ -51,35 +54,67 @@ export class PaymentController {
     return this.paymentService.getPaymentStatusForBooking(user.id, bookingId);
   }
 
+  @Post('mock/:attemptId/complete')
+  @HttpCode(HttpStatus.OK)
+  completeMockPayment(
+    @Param('attemptId', ParseUUIDPipe) attemptId: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.paymentService.completeMockPaymentAttempt(user.id, attemptId);
+  }
+
   @Public()
   @Post('webhooks/:provider')
-  async paymentWebhook(
+  async paymentWebhookPost(
     @Param('provider') provider: string,
     @RawBody() rawBody: Buffer | null,
     @Body() body: unknown,
+    @Query() query: Record<string, string | string[] | undefined>,
     @Headers() headers: Record<string, string | string[] | undefined>,
     @Res() response: Response,
   ) {
-    const parsedProvider = this.parseProvider(provider);
-
-    if (!rawBody) {
+    if (!rawBody && this.parseProvider(provider) === PaymentProvider.MOMO) {
       throw new InternalServerErrorException(
         'Raw request body is unavailable for webhook verification',
       );
     }
 
-    if (parsedProvider !== PaymentProvider.MOMO) {
-      throw new NotImplementedException(
-        `${parsedProvider} webhook processing is not implemented`,
-      );
-    }
-
-    await this.paymentService.processPaymentWebhook(
-      parsedProvider,
-      rawBody,
+    const result = await this.paymentService.processPaymentWebhook(
+      this.parseProvider(provider),
+      rawBody ?? Buffer.from(''),
       body,
       headers,
+      query,
     );
+
+    if (result) {
+      response.status(HttpStatus.OK).json(result);
+      return;
+    }
+
+    response.status(HttpStatus.NO_CONTENT).send();
+  }
+
+  @Public()
+  @Get('webhooks/:provider')
+  async paymentWebhookGet(
+    @Param('provider') provider: string,
+    @Query() query: Record<string, string | string[] | undefined>,
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res() response: Response,
+  ) {
+    const result = await this.paymentService.processPaymentWebhook(
+      this.parseProvider(provider),
+      Buffer.from(''),
+      undefined,
+      headers,
+      query,
+    );
+
+    if (result) {
+      response.status(HttpStatus.OK).json(result);
+      return;
+    }
 
     response.status(HttpStatus.NO_CONTENT).send();
   }
@@ -87,10 +122,26 @@ export class PaymentController {
   private parseProvider(provider: string) {
     const normalized = provider.toUpperCase();
 
-    if (!Object.values(PaymentProvider).includes(normalized as PaymentProvider)) {
+    if (
+      !Object.values(PaymentProvider).includes(normalized as PaymentProvider)
+    ) {
       throw new BadRequestException('Invalid payment provider');
     }
 
     return normalized as PaymentProvider;
+  }
+
+  private getClientIp(request: Request) {
+    const forwardedFor = request.headers['x-forwarded-for'];
+    const firstForwardedIp = Array.isArray(forwardedFor)
+      ? forwardedFor[0]
+      : forwardedFor?.split(',')[0];
+    const rawIp =
+      firstForwardedIp?.trim() ??
+      request.ip ??
+      request.socket.remoteAddress ??
+      '127.0.0.1';
+
+    return rawIp.replace(/^::ffff:/, '') || '127.0.0.1';
   }
 }

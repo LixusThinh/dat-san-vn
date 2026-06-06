@@ -4,6 +4,9 @@ import type {
   CreateFieldPayload,
   CreateVenuePayload,
   FieldSize,
+  PaymentAttemptStatus,
+  PaymentProvider,
+  PaymentStatus,
   SportType,
   UpdateFieldPayload,
   UpdateVenuePayload,
@@ -60,6 +63,14 @@ interface RawManagedBooking {
       } | null;
     };
   }>;
+  payment?: {
+    status: PaymentStatus;
+    provider: PaymentProvider | null;
+    attempts?: Array<{
+      provider: PaymentProvider;
+      status: PaymentAttemptStatus;
+    }>;
+  } | null;
 }
 
 interface RawOwnerVenue {
@@ -131,6 +142,10 @@ export interface OwnerBooking {
   totalPrice: number;
   startsAt: string | null;
   canOwnerCancel: boolean;
+  paymentProvider?: PaymentProvider | null;
+  paymentStatus?: PaymentStatus | null;
+  latestPaymentAttemptStatus?: PaymentAttemptStatus | null;
+  isManualMomoPending?: boolean;
 }
 
 export interface OwnerVenue {
@@ -250,6 +265,14 @@ function mapManagedBooking(booking: RawManagedBooking): OwnerBooking {
     totalPrice: toNumber(booking.totalPrice),
     startsAt,
     canOwnerCancel: booking.status === "CONFIRMED" && startsAt ? isMoreThanHoursAway(startsAt, 24) : false,
+    paymentProvider: booking.payment?.provider ?? null,
+    paymentStatus: booking.payment?.status ?? null,
+    latestPaymentAttemptStatus: booking.payment?.attempts?.[0]?.status ?? null,
+    isManualMomoPending:
+      booking.status === "PENDING" &&
+      booking.payment?.provider === "MOMO_MANUAL" &&
+      booking.payment.status === "PENDING" &&
+      booking.payment.attempts?.[0]?.status === "PENDING",
   };
 }
 
@@ -349,6 +372,13 @@ export function confirmOwnerBooking(token: string, bookingId: string) {
 
 export function cancelOwnerBooking(token: string, bookingId: string) {
   return requestApi(`/bookings/${bookingId}/cancel`, {
+    token,
+    method: "PATCH",
+  });
+}
+
+export function confirmManualMomoPayment(token: string, bookingId: string) {
+  return requestApi(`/bookings/${bookingId}/confirm-manual-payment`, {
     token,
     method: "PATCH",
   });

@@ -4,6 +4,7 @@ import { Building2, CalendarRange, LayoutDashboard } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { OwnerRealtimeRefresh } from "@/components/owner/owner-realtime-refresh";
 import { getCurrentUserProfile } from "@/lib/owner-api";
 
 const navigationItems = [
@@ -44,7 +45,7 @@ export default async function OwnerLayout({
   }
 
   // Try to fetch user profile. If backend is down, allow access in mock/dev mode.
-  let profile: { fullName: string; email: string; role: string } | null = null;
+  let profile: { id?: string; fullName: string; email: string; role: string } | null = null;
   let isMockMode = false;
 
   try {
@@ -69,6 +70,7 @@ export default async function OwnerLayout({
 
   return (
     <div className="px-4 pb-10 pt-6 sm:px-6 lg:px-8">
+      <OwnerRealtimeRefresh ownerId={userProfile.id ?? null} />
       <div className="mx-auto grid max-w-7xl gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
         <aside className="lg:sticky lg:top-24 lg:self-start">
           <Card className="overflow-hidden border-white/70 bg-[linear-gradient(180deg,rgba(255,255,255,0.94)_0%,rgba(245,248,246,0.98)_100%)] shadow-[0_24px_80px_rgba(16,34,22,0.12)]">

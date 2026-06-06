@@ -33,7 +33,7 @@ export type PaymentStatus =
 
 export type PaymentMethod = 'MOMO' | 'VNPAY' | 'BANK_TRANSFER' | 'CASH';
 
-export type PaymentProvider = 'MOMO' | 'VNPAY';
+export type PaymentProvider = 'MOMO' | 'VNPAY' | 'MOMO_MANUAL';
 
 export type PaymentAttemptStatus =
   | 'PENDING'

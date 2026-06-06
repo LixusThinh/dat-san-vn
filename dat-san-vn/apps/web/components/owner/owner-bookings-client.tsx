@@ -5,11 +5,14 @@ import { useAuth } from "@clerk/nextjs";
 import { toast } from "@/hooks/use-toast";
 import {
   cancelOwnerBooking,
+  confirmManualMomoPayment,
   confirmOwnerBooking,
+  getCurrentUserProfile,
   getOwnerBookings,
   type OwnerBooking,
   type OwnerBookingStatusFilter,
 } from "@/lib/owner-api";
+import { getRealtimeSocket, joinOwnerRoom } from "@/lib/realtime-client";
 import { BookingFilterTabs } from "@/components/owner/booking-filter-tabs";
 import { BookingTable } from "@/components/owner/booking-table";
 
@@ -23,6 +26,10 @@ export function OwnerBookingsClient({
   const [filter, setFilter] = useState<OwnerBookingStatusFilter>("ALL");
   const [isLoading, setIsLoading] = useState(false);
   const [actionBookingId, setActionBookingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBookings(initialBookings);
+  }, [initialBookings]);
 
   async function refreshBookings(nextFilter: OwnerBookingStatusFilter, silent = false) {
     const token = await getToken();
@@ -64,7 +71,44 @@ export function OwnerBookingsClient({
       void refreshBookings(filter, true);
     }, 15_000);
 
-    return () => window.clearInterval(interval);
+    let cancelled = false;
+    const socket = getRealtimeSocket();
+    const refreshSilently = (payload: unknown) => {
+      console.log("[OwnerBookingsRealtime] event", payload);
+      void refreshBookings(filter, true);
+    };
+
+    socket.on("booking.created", refreshSilently);
+    socket.on("payment.paid", refreshSilently);
+    socket.on("booking.confirmed", refreshSilently);
+    socket.on("booking.cancelled", refreshSilently);
+    socket.on("slot.booked", refreshSilently);
+    socket.on("slot.released", refreshSilently);
+
+    void (async () => {
+      const token = await getToken();
+      if (!token || cancelled) return;
+
+      try {
+        const profile = await getCurrentUserProfile(token);
+        if (!cancelled && profile?.id) {
+          joinOwnerRoom(profile.id);
+        }
+      } catch {
+        // Keep REST polling as the fallback when profile lookup is unavailable.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      socket.off("booking.created", refreshSilently);
+      socket.off("payment.paid", refreshSilently);
+      socket.off("booking.confirmed", refreshSilently);
+      socket.off("booking.cancelled", refreshSilently);
+      socket.off("slot.booked", refreshSilently);
+      socket.off("slot.released", refreshSilently);
+    };
   }, [filter, getToken]);
 
   async function runBookingAction(
@@ -115,6 +159,13 @@ export function OwnerBookingsClient({
         actionBookingId={actionBookingId}
         onConfirm={(bookingId) =>
           runBookingAction(bookingId, confirmOwnerBooking, "Booking đã được xác nhận và danh sách đã làm mới.")
+        }
+        onConfirmManualPayment={(bookingId) =>
+          runBookingAction(
+            bookingId,
+            confirmManualMomoPayment,
+            "Đã xác nhận thanh toán MoMo và booking đã được xác nhận.",
+          )
         }
         onReject={(bookingId) =>
           runBookingAction(bookingId, cancelOwnerBooking, "Booking đã bị từ chối.")

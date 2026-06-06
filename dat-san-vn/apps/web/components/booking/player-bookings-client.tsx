@@ -2,14 +2,24 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
-import { AlertTriangle, CalendarDays, MapPin, RefreshCcw, RotateCcw } from "lucide-react";
+import {
+  AlertTriangle,
+  CalendarDays,
+  MapPin,
+  RefreshCcw,
+  RotateCcw,
+} from "lucide-react";
 import Link from "next/link";
 import { BookingStatusBadge } from "@/components/booking/booking-status-badge";
 import { PaymentCountdown } from "@/components/booking/payment-countdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "@/hooks/use-toast";
-import { cancelPlayerBooking, getPlayerBookings, type PlayerBooking } from "@/lib/player-booking-api";
+import {
+  cancelPlayerBooking,
+  getPlayerBookings,
+  type PlayerBooking,
+} from "@/lib/player-booking-api";
 import { formatCurrency, safeJsonParse } from "@/lib/utils";
 
 export function PlayerBookingsClient({
@@ -66,7 +76,10 @@ export function PlayerBookingsClient({
       toast({
         variant: "destructive",
         title: "Tải booking thất bại",
-        description: error instanceof Error ? error.message : "Không thể tải lịch sử booking.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Không thể tải lịch sử booking.",
       });
     } finally {
       if (!silent) setIsRefreshing(false);
@@ -95,7 +108,7 @@ export function PlayerBookingsClient({
 
     try {
       await cancelPlayerBooking(token, booking.id, reason);
-      
+
       if (booking.id.startsWith("MOCK-") || booking.id.startsWith("BK-")) {
         try {
           const mockStr = localStorage.getItem("mock_bookings");
@@ -109,7 +122,7 @@ export function PlayerBookingsClient({
                     canCancel: false,
                     refundAmount: b.totalPrice * (b.refundPercent / 100),
                   }
-                : b
+                : b,
             );
             localStorage.setItem("mock_bookings", JSON.stringify(updated));
           }
@@ -123,8 +136,8 @@ export function PlayerBookingsClient({
                   canCancel: false,
                   refundAmount: b.totalPrice * (b.refundPercent / 100),
                 }
-              : b
-          )
+              : b,
+          ),
         );
       } else {
         await refreshBookings(true);
@@ -138,7 +151,8 @@ export function PlayerBookingsClient({
       toast({
         variant: "destructive",
         title: "Hủy booking thất bại",
-        description: error instanceof Error ? error.message : "Không thể hủy booking này.",
+        description:
+          error instanceof Error ? error.message : "Không thể hủy booking này.",
       });
     } finally {
       setActionBookingId(null);
@@ -148,8 +162,10 @@ export function PlayerBookingsClient({
   if (bookings.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-slate-300 bg-white/80 px-6 py-12 text-center">
-        <p className="text-base font-medium text-slate-950">Chưa có booking nào</p>
-        <Button asChild className="mt-5">
+        <p className="text-base font-medium text-slate-950">
+          Chưa có booking nào
+        </p>
+        <Button asChild className="mt-5 w-full sm:w-auto">
           <Link href="/search">Tìm sân để đặt</Link>
         </Button>
       </div>
@@ -167,6 +183,7 @@ export function PlayerBookingsClient({
           type="button"
           variant="secondary"
           size="sm"
+          className="min-h-11 w-full sm:w-auto"
           onClick={() => refreshBookings()}
           disabled={isRefreshing}
         >
@@ -178,10 +195,12 @@ export function PlayerBookingsClient({
       <div className="grid gap-4">
         {bookings.map((booking) => (
           <Card key={booking.id} className="border-white/70">
-            <CardContent className="grid gap-5 p-5 lg:grid-cols-[1fr_auto] lg:items-center">
-              <div>
+            <CardContent className="grid gap-5 p-4 sm:p-5 lg:grid-cols-[1fr_auto] lg:items-center">
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-3">
-                  <h3 className="text-xl font-semibold text-slate-950">{booking.venueName}</h3>
+                  <h3 className="text-xl font-semibold text-slate-950">
+                    {booking.venueName}
+                  </h3>
                   <BookingStatusBadge status={booking.status} />
                   {booking.status === "PENDING" && booking.expiresAt && (
                     <PaymentCountdown
@@ -190,14 +209,16 @@ export function PlayerBookingsClient({
                     />
                   )}
                 </div>
-                <p className="mt-2 text-sm text-slate-600">{booking.fieldName}</p>
-                <div className="mt-4 flex flex-wrap gap-4 text-sm text-slate-600">
-                  <span className="flex items-center gap-2">
-                    <CalendarDays className="h-4 w-4 text-emerald-700" />
+                <p className="mt-2 text-sm text-slate-600">
+                  {booking.fieldName}
+                </p>
+                <div className="mt-4 grid gap-3 text-sm text-slate-600 sm:flex sm:flex-wrap sm:gap-4">
+                  <span className="flex items-start gap-2">
+                    <CalendarDays className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                     {booking.bookingDate} · {booking.bookingTime}
                   </span>
-                  <span className="flex items-center gap-2">
-                    <MapPin className="h-4 w-4 text-emerald-700" />
+                  <span className="flex items-start gap-2">
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                     {booking.venueAddress}
                   </span>
                 </div>
@@ -208,13 +229,15 @@ export function PlayerBookingsClient({
                 ) : null}
               </div>
 
-              <div className="flex flex-col items-start gap-3 lg:items-end">
-                <div className="text-xl font-semibold text-slate-950">{formatCurrency(booking.totalPrice)}</div>
+              <div className="flex flex-col items-stretch gap-3 sm:items-start lg:items-end">
+                <div className="text-xl font-semibold text-slate-950">
+                  {formatCurrency(booking.totalPrice)}
+                </div>
                 {booking.canCancel ? (
                   <Button
                     type="button"
                     variant="secondary"
-                    className="bg-rose-600 text-white ring-0 hover:bg-rose-700"
+                    className="w-full bg-rose-600 text-white ring-0 hover:bg-rose-700 sm:w-auto"
                     onClick={() => handleCancel(booking)}
                     disabled={actionBookingId === booking.id}
                   >
@@ -222,7 +245,11 @@ export function PlayerBookingsClient({
                     Hủy booking
                   </Button>
                 ) : (
-                  <Button asChild variant="secondary">
+                  <Button
+                    asChild
+                    variant="secondary"
+                    className="w-full sm:w-auto"
+                  >
                     <Link href={`/venues/${booking.venueId}`}>Xem lại sân</Link>
                   </Button>
                 )}

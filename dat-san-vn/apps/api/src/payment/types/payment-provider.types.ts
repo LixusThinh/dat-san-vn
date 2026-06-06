@@ -11,10 +11,11 @@ export interface CreatePaymentAttemptInput {
   providerRequestId: string;
   returnUrl: string;
   webhookUrl: string;
+  clientIp?: string;
 }
 
 export interface CreatePaymentAttemptResult {
-  paymentUrl: string;
+  paymentUrl?: string | null;
   rawProviderResponse: Prisma.InputJsonObject;
 }
 

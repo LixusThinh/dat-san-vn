@@ -2,11 +2,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Clock3, MapPin, Phone, ShieldCheck, Star } from "lucide-react";
 import { getFieldAvailableSlots, getVenueDetail } from "@/lib/api";
-import { BookingSheet } from "@/components/booking/booking-sheet";
 import VenueReviewsSection from "@/components/review/venue-reviews-section";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { LiveBookingPanel } from "@/components/venue/live-booking-panel";
 import { VenueGallery } from "@/components/venue/venue-gallery";
 import { VenueMap } from "@/components/venue/venue-map";
 import {
@@ -49,17 +49,6 @@ function getSlotLabel(slot?: string | BookableSlot) {
   return slot.startTime ?? "Chưa có slot khả dụng";
 }
 
-function getFirstBookableSlot(field: BookableField) {
-  const rawSlot = field.slots?.[0] ?? field.availableSlots?.[0];
-  return {
-    id:
-      typeof rawSlot === "string"
-        ? `mock-slot-${rawSlot.replace(":", "")}`
-        : rawSlot?.id,
-    label: getSlotLabel(rawSlot),
-  };
-}
-
 export default async function VenueDetailPage({
   params,
 }: VenueDetailPageProps) {
@@ -81,13 +70,7 @@ export default async function VenueDetailPage({
   const liveSlots = firstField.id
     ? await getFieldAvailableSlots(firstField.id, today)
     : [];
-  const firstBookableSlot = getFirstBookableSlot({
-    ...firstField,
-    slots: liveSlots.length > 0 ? liveSlots : firstField.slots,
-  });
-  const bookingPrice = toNumber(
-    liveSlots[0]?.pricePerSlot ?? firstField.pricePerSlot,
-  );
+  const bookingPrice = toNumber(firstField.pricePerSlot);
 
   return (
     <div className="px-4 pb-8 pt-6 sm:px-6 lg:px-8">
@@ -98,17 +81,17 @@ export default async function VenueDetailPage({
         </div>
 
         <div className="mt-4 grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
-          <div>
-            <h1 className="text-4xl font-semibold text-slate-950 sm:text-5xl">
+          <div className="min-w-0">
+            <h1 className="text-3xl font-semibold leading-tight text-slate-950 sm:text-5xl">
               {venue.name}
             </h1>
             <p className="mt-4 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base whitespace-pre-wrap">
               {venue.description || "Chưa có mô tả chi tiết cho sân này."}
             </p>
 
-            <div className="mt-6 flex flex-wrap gap-5 text-sm text-slate-600">
-              <span className="flex items-center gap-2">
-                <MapPin className="h-4 w-4 text-emerald-700" />
+            <div className="mt-6 grid gap-3 text-sm text-slate-600 sm:flex sm:flex-wrap sm:gap-5">
+              <span className="flex items-start gap-2">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                 {venue.address}, {venue.districtLabel}
               </span>
               <span className="flex items-center gap-2">
@@ -135,11 +118,11 @@ export default async function VenueDetailPage({
                   Giờ mở cửa
                 </div>
                 <div className="mt-3 text-sm text-slate-600 space-y-2">
-                  <p className="flex justify-between">
+                  <p className="grid gap-1 sm:flex sm:justify-between">
                     <span className="font-medium">Thứ 2 - Thứ 6:</span>
                     <span>05:00 - 23:00</span>
                   </p>
-                  <p className="flex justify-between pt-2 border-t border-slate-200">
+                  <p className="grid gap-1 border-t border-slate-200 pt-2 sm:flex sm:justify-between">
                     <span className="font-medium">Thứ 7 - CN:</span>
                     <span>{venue.openingHours || "06:00 - 23:30"}</span>
                   </p>
@@ -148,9 +131,9 @@ export default async function VenueDetailPage({
             </div>
           </div>
 
-          <Card className="border-white/70">
+          <Card className="border-white/70 lg:sticky lg:top-28 lg:self-start">
             <CardContent className="grid gap-4 p-6">
-              <div className="flex items-center justify-between">
+              <div className="grid gap-4 sm:flex sm:items-center sm:justify-between">
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
                     Giá từ
@@ -159,15 +142,14 @@ export default async function VenueDetailPage({
                     {priceLabel}
                   </div>
                 </div>
-                <BookingSheet
+                <LiveBookingPanel
+                  venueId={venue.id}
                   venueName={venue.name}
                   fieldId={firstField.id}
                   fieldName={firstField.name}
-                  timeSlotId={firstBookableSlot.id}
                   bookingDate={today}
-                  firstSlot={firstBookableSlot.label}
                   pricePerSlot={bookingPrice}
-                  availableSlots={liveSlots}
+                  initialSlots={liveSlots}
                 />
               </div>
               <div className="grid gap-3 rounded-[28px] bg-slate-50 p-4 text-sm text-slate-700">

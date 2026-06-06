@@ -1,18 +1,33 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
-import { PaymentStatus } from '@prisma/client';
+import {
+  PaymentAttemptStatus,
+  PaymentProvider,
+  PaymentStatus,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { RealtimeGateway } from '../../realtime/realtime.gateway.js';
 
 type ExpirationResult =
-  | { action: 'expired'; releasedSlots: number; skippedSlots: number }
+  | {
+      action: 'expired';
+      bookingId: string;
+      venueId: string;
+      userId: string;
+      releasedSlots: Array<{ id: string; fieldId: string }>;
+      skippedSlots: number;
+    }
   | { action: 'skipped'; reason: string };
 
 @Processor('booking-expiration', { concurrency: 5, maxStalledCount: 10 })
 export class BookingExpirationProcessor extends WorkerHost {
   private readonly logger = new Logger(BookingExpirationProcessor.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly realtimeGateway: RealtimeGateway,
+  ) {
     super();
   }
 
@@ -70,15 +85,30 @@ export class BookingExpirationProcessor extends WorkerHost {
             where: { id: bookingId },
             select: {
               status: true,
+              venueId: true,
+              userId: true,
               version: true,
               bookingSlots: {
                 select: {
                   venueSlot: {
-                    select: { id: true, status: true },
+                    select: { id: true, fieldId: true, status: true },
                   },
                 },
               },
-              payment: { select: { status: true } },
+              payment: {
+                select: {
+                  id: true,
+                  status: true,
+                  provider: true,
+                  attempts: {
+                    where: {
+                      provider: PaymentProvider.MOMO_MANUAL,
+                      status: PaymentAttemptStatus.PENDING,
+                    },
+                    select: { id: true },
+                  },
+                },
+              },
             },
           });
 
@@ -137,7 +167,7 @@ export class BookingExpirationProcessor extends WorkerHost {
             );
           }
 
-          let releasedSlots = 0;
+          const releasedSlots: Array<{ id: string; fieldId: string }> = [];
           let skippedSlots = 0;
 
           // Release only slots that are still LOCKED. If another valid state
@@ -178,10 +208,57 @@ export class BookingExpirationProcessor extends WorkerHost {
               );
             }
 
-            releasedSlots += 1;
+            releasedSlots.push({
+              id: bs.venueSlot.id,
+              fieldId: bs.venueSlot.fieldId,
+            });
           }
 
-          return { action: 'expired', releasedSlots, skippedSlots };
+          if (
+            currentBooking.payment?.provider === PaymentProvider.MOMO_MANUAL &&
+            currentBooking.payment.status === PaymentStatus.PENDING
+          ) {
+            const now = new Date();
+
+            await tx.paymentAttempt.updateMany({
+              where: {
+                paymentId: currentBooking.payment.id,
+                provider: PaymentProvider.MOMO_MANUAL,
+                status: PaymentAttemptStatus.PENDING,
+              },
+              data: {
+                status: PaymentAttemptStatus.EXPIRED,
+                failedAt: now,
+                failureCode: 'AUTO_EXPIRED',
+                failureMessage:
+                  'Manual MoMo payment was not confirmed before booking expiration',
+              },
+            });
+
+            await tx.payment.updateMany({
+              where: {
+                id: currentBooking.payment.id,
+                status: PaymentStatus.PENDING,
+              },
+              data: {
+                status: PaymentStatus.FAILED,
+                failedAt: now,
+                failureCode: 'AUTO_EXPIRED',
+                failureMessage:
+                  'Manual MoMo payment was not confirmed before booking expiration',
+                version: { increment: 1 },
+              },
+            });
+          }
+
+          return {
+            action: 'expired',
+            bookingId,
+            venueId: currentBooking.venueId,
+            userId: currentBooking.userId,
+            releasedSlots,
+            skippedSlots,
+          };
         },
       );
 
@@ -193,8 +270,9 @@ export class BookingExpirationProcessor extends WorkerHost {
       }
 
       this.logger.log(
-        `Booking ${bookingId} successfully auto-expired. Released slots: ${result.releasedSlots}, skipped slots: ${result.skippedSlots}.`,
+        `Booking ${bookingId} successfully auto-expired. Released slots: ${result.releasedSlots.length}, skipped slots: ${result.skippedSlots}.`,
       );
+      await this.emitExpirationEvents(result);
     } catch (error) {
       this.logger.error(
         `Failed to execute expiration transaction for bookingId: ${bookingId}`,
@@ -202,5 +280,43 @@ export class BookingExpirationProcessor extends WorkerHost {
       );
       throw error; // Let BullMQ retry
     }
+  }
+
+  private async emitExpirationEvents(
+    result: Extract<ExpirationResult, { action: 'expired' }>,
+  ) {
+    const ownerIds = await this.getVenueOwnerIds(result.venueId);
+    const updatedAt = new Date();
+
+    this.realtimeGateway.emitBookingCancelled({
+      bookingId: result.bookingId,
+      venueId: result.venueId,
+      userId: result.userId,
+      ownerIds,
+      status: 'CANCELLED',
+      updatedAt,
+    });
+
+    for (const slot of result.releasedSlots) {
+      this.realtimeGateway.emitSlotReleased({
+        bookingId: result.bookingId,
+        venueId: result.venueId,
+        fieldId: slot.fieldId,
+        userId: result.userId,
+        ownerIds,
+        slotId: slot.id,
+        status: 'AVAILABLE',
+        updatedAt,
+      });
+    }
+  }
+
+  private async getVenueOwnerIds(venueId: string) {
+    const owners = await this.prisma.venueOwner.findMany({
+      where: { venueId, status: 'APPROVED' },
+      select: { userId: true },
+    });
+
+    return owners.map((owner) => owner.userId);
   }
 }

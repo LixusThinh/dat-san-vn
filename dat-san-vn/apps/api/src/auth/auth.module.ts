@@ -1,30 +1,27 @@
-import { Module } from '@nestjs/common';
+import { Module, Global } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { createClerkClient } from '@clerk/backend';
+import { PrismaModule } from '../prisma/prisma.module.js';
 import { ClerkAuthGuard } from './guards/clerk-auth.guard.js';
-import { ClerkClientProvider } from '../config/clerk-client.provider.js';
 
-/**
- * AuthModule — provides Clerk-based JWT authentication.
- *
- * Exports:
- *  - ClerkAuthGuard    → use via @UseGuards(ClerkAuthGuard) on controllers/routes
- *  - ClerkClientProvider → use via @Inject(CLERK_CLIENT) for full Clerk API access
- *
- * Dependencies (injected automatically — no import needed):
- *  - PrismaService  → from PrismaModule (@Global)
- *  - ConfigService  → from ConfigModule (isGlobal: true)
- *  - Reflector      → from @nestjs/core (always available)
- *
- * Usage in other modules:
- *   @Module({ imports: [AuthModule] })
- *   export class SomeModule {}
- *
- *   @UseGuards(ClerkAuthGuard, RolesGuard)
- *   @Roles(UserRole.ADMIN)
- *   @Get('protected')
- *   protectedRoute() { ... }
- */
+export const CLERK_CLIENT = 'CLERK_CLIENT';
+
+@Global()
 @Module({
-  providers: [ClerkAuthGuard, ClerkClientProvider],
-  exports: [ClerkAuthGuard, ClerkClientProvider],
+  imports: [ConfigModule, PrismaModule],
+  providers: [
+    {
+      provide: CLERK_CLIENT,
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        return createClerkClient({
+          secretKey: configService.getOrThrow<string>('CLERK_SECRET_KEY'),
+          publishableKey: configService.get<string>('CLERK_PUBLISHABLE_KEY'),
+        });
+      },
+    },
+    ClerkAuthGuard,
+  ],
+  exports: [CLERK_CLIENT, ClerkAuthGuard],
 })
 export class AuthModule {}

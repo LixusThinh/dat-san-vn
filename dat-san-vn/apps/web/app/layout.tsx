@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
 import localFont from "next/font/local";
 import "./globals.css";
@@ -14,12 +14,32 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
+  applicationName: "DatSanVN",
   title: {
     default: "DatSanVN",
     template: "%s | DatSanVN",
   },
-  description: "Nền tảng đặt sân bóng đá với trải nghiệm tìm kiếm nhanh và giao diện mobile-first.",
+  description:
+    "Nền tảng đặt sân bóng đá với trải nghiệm tìm kiếm nhanh và giao diện mobile-first.",
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "DatSanVN",
+  },
 };
+
+export const viewport: Viewport = {
+  themeColor: "#11502a",
+  width: "device-width",
+  initialScale: 1,
+};
+
+import { InstallPrompt } from "@/components/layout/install-prompt";
 
 export default function RootLayout({
   children,
@@ -34,6 +54,7 @@ export default function RootLayout({
         <ClerkProvider>
           {children}
           <Toaster />
+          <InstallPrompt />
         </ClerkProvider>
       </body>
     </html>

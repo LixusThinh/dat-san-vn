@@ -22,11 +22,6 @@ export default async function OwnerBookingsPage() {
     useMock = true;
   }
 
-  // If the API returned an empty array AND we're in development,
-  // also offer the mock client so there's something to interact with.
-  if (bookings !== null && bookings.length === 0) {
-    useMock = true;
-  }
 
   return (
     <div className="space-y-6">

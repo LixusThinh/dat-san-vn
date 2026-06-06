@@ -1,8 +1,6 @@
 import { registerAs } from '@nestjs/config';
 
-// Re-export the ClerkClient provider for convenient imports
-export { CLERK_CLIENT, ClerkClientProvider } from './clerk-client.provider.js';
-export type { ClerkClient } from './clerk-client.provider.js';
+
 
 /**
  * Clerk configuration namespace.

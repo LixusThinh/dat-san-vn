@@ -8,8 +8,11 @@ import {
 } from '@nestjs/common';
 import {
   BookingStatus,
+  PaymentAttemptStatus,
   PaymentMethod,
+  PaymentProvider,
   PaymentStatus,
+  SlotStatus,
   UserRole,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -26,6 +29,7 @@ import {
   getVietnamDayRangeFromDateString,
   type VietnamDayRange,
 } from '../common/helpers/vietnam-day-range.helper.js';
+import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 
 interface ManagedBookingFilters {
   status?: string;
@@ -40,6 +44,7 @@ export class BookingService {
     private readonly prisma: PrismaService,
     private readonly bookingExpirationService: BookingExpirationService,
     private readonly bookingIdempotencyService: BookingIdempotencyService,
+    private readonly realtimeGateway: RealtimeGateway,
   ) {}
 
   async createBooking(
@@ -173,6 +178,25 @@ export class BookingService {
     });
 
     this.logger.log(`Booking created: ${booking.id} by user: ${userId}`);
+    console.log('[BookingCreate]', {
+      bookingId: booking.id,
+      bookingStatus: booking.status,
+      venueId,
+      fieldId: slot.fieldId,
+      userId,
+      venueOwnerId: slot.field.venue.id,
+    });
+    await this.emitBookingCreatedEvents({
+      bookingId: booking.id,
+      venueId,
+      fieldId: slot.fieldId,
+      slotId: slot.id,
+      userId,
+      bookingStatus: booking.status,
+      slotStatus: isWalkIn ? 'BOOKED' : 'LOCKED',
+      totalPrice: Number(totalPrice),
+      expiresAt: booking.expiresAt,
+    });
 
     if (!isWalkIn) {
       // Phase 5: Hook into Booking Flow
@@ -192,7 +216,7 @@ export class BookingService {
         bookingSlots: {
           include: {
             venueSlot: {
-              select: { id: true, status: true, version: true },
+              select: { id: true, fieldId: true, status: true, version: true },
             },
           },
         },
@@ -227,7 +251,11 @@ export class BookingService {
               version: booking.version,
               status: 'PENDING',
             },
-            data: { status: 'CONFIRMED', version: { increment: 1 } },
+            data: {
+              status: 'CONFIRMED',
+              confirmedAt: new Date(),
+              version: { increment: 1 },
+            },
           });
           assertOptimisticUpdate(bookingUpdate);
 
@@ -255,7 +283,173 @@ export class BookingService {
     );
 
     this.logger.log(`Booking confirmed: ${bookingId} by owner: ${ownerId}`);
+    await this.emitBookingConfirmedEvents({
+      bookingId,
+      venueId: booking.venueId,
+      userId: booking.userId,
+      ownerIds: await this.getVenueOwnerIds(booking.venueId),
+      slots: booking.bookingSlots.map((bookingSlot) => ({
+        id: bookingSlot.venueSlot.id,
+        fieldId: bookingSlot.venueSlot.fieldId,
+      })),
+    });
     return success(updated, 'Booking confirmed successfully');
+  }
+
+  async confirmManualPayment(
+    bookingId: string,
+    actorId: string,
+    actorRole: UserRole,
+  ) {
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        payment: {
+          include: {
+            attempts: {
+              where: { provider: PaymentProvider.MOMO_MANUAL },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+          },
+        },
+        bookingSlots: {
+          include: {
+            venueSlot: {
+              select: { id: true, fieldId: true, status: true, version: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!booking) throw new NotFoundException('Booking not found');
+
+    if (actorRole !== UserRole.ADMIN) {
+      const ownership = await this.prisma.venueOwner.findUnique({
+        where: { userId_venueId: { userId: actorId, venueId: booking.venueId } },
+      });
+
+      if (!ownership || ownership.status !== 'APPROVED') {
+        throw new ForbiddenException(
+          'You do not have permission to confirm this booking',
+        );
+      }
+    }
+
+    if (booking.status === BookingStatus.CONFIRMED) {
+      return success(booking, 'Booking already confirmed');
+    }
+
+    if (booking.status !== BookingStatus.PENDING) {
+      throw new BadRequestException(
+        `Booking is in ${booking.status} status and cannot be confirmed`,
+      );
+    }
+
+    const manualAttempt = booking.payment?.attempts[0] ?? null;
+    if (
+      !booking.payment ||
+      booking.payment.provider !== PaymentProvider.MOMO_MANUAL ||
+      booking.payment.status !== PaymentStatus.PENDING ||
+      !manualAttempt ||
+      manualAttempt.status !== PaymentAttemptStatus.PENDING
+    ) {
+      throw new BadRequestException(
+        'Booking does not have a pending manual MoMo payment',
+      );
+    }
+
+    const payment = booking.payment;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+
+      const attemptUpdate = await tx.paymentAttempt.updateMany({
+        where: {
+          id: manualAttempt.id,
+          provider: PaymentProvider.MOMO_MANUAL,
+          status: PaymentAttemptStatus.PENDING,
+        },
+        data: {
+          status: PaymentAttemptStatus.PAID,
+          paidAt: now,
+          failedAt: null,
+          failureCode: null,
+          failureMessage: null,
+          providerTransactionId: `MOMO-MANUAL-${booking.id}`,
+        },
+      });
+      assertOptimisticUpdate(attemptUpdate);
+
+      const paymentUpdate = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          provider: PaymentProvider.MOMO_MANUAL,
+          status: PaymentStatus.PENDING,
+        },
+        data: {
+          status: PaymentStatus.PAID,
+          transactionId: `MOMO-MANUAL-${booking.id}`,
+          paidAt: now,
+          failedAt: null,
+          failureCode: null,
+          failureMessage: null,
+          version: { increment: 1 },
+        },
+      });
+      assertOptimisticUpdate(paymentUpdate);
+
+      const bookingUpdate = await tx.booking.updateMany({
+        where: {
+          id: booking.id,
+          status: BookingStatus.PENDING,
+        },
+        data: {
+          status: BookingStatus.CONFIRMED,
+          confirmedAt: now,
+          version: { increment: 1 },
+        },
+      });
+      assertOptimisticUpdate(bookingUpdate);
+
+      for (const bookingSlot of booking.bookingSlots) {
+        const slotUpdate = await tx.venueSlot.updateMany({
+          where: {
+            id: bookingSlot.venueSlot.id,
+            status: SlotStatus.LOCKED,
+          },
+          data: { status: SlotStatus.BOOKED, version: { increment: 1 } },
+        });
+        assertOptimisticUpdate(
+          slotUpdate,
+          'Slot đã thay đổi, vui lòng thử lại',
+        );
+      }
+
+      return tx.booking.findUniqueOrThrow({
+        where: { id: booking.id },
+      });
+    });
+
+    const ownerIds = await this.getVenueOwnerIds(booking.venueId);
+    this.emitManualPaymentConfirmedEvents({
+      bookingId: booking.id,
+      paymentId: payment.id,
+      attemptId: manualAttempt.id,
+      venueId: booking.venueId,
+      userId: booking.userId,
+      ownerIds,
+      slots: booking.bookingSlots.map((bookingSlot) => ({
+        id: bookingSlot.venueSlot.id,
+        fieldId: bookingSlot.venueSlot.fieldId,
+      })),
+    });
+
+    this.logger.log(
+      `Manual MoMo payment confirmed for booking: ${bookingId} by ${actorId}`,
+    );
+    return success(result, 'Manual MoMo payment confirmed successfully');
   }
 
   async cancelBooking(
@@ -272,6 +466,7 @@ export class BookingService {
             venueSlot: {
               select: {
                 id: true,
+                fieldId: true,
                 date: true,
                 startTime: true,
                 status: true,
@@ -382,6 +577,16 @@ export class BookingService {
     );
 
     this.logger.log(`Booking cancelled: ${bookingId} by ${userId}`);
+    await this.emitBookingCancelledEvents({
+      bookingId,
+      venueId: booking.venueId,
+      userId: booking.userId,
+      ownerIds: await this.getVenueOwnerIds(booking.venueId),
+      slots: booking.bookingSlots.map((bookingSlot) => ({
+        id: bookingSlot.venueSlot.id,
+        fieldId: bookingSlot.venueSlot.fieldId,
+      })),
+    });
     return success(
       {
         ...updated,
@@ -404,6 +609,20 @@ export class BookingService {
           include: {
             venueSlot: {
               include: { field: { select: { name: true, sportType: true } } },
+            },
+          },
+        },
+        payment: {
+          select: {
+            status: true,
+            provider: true,
+            attempts: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                provider: true,
+                status: true,
+              },
             },
           },
         },
@@ -500,11 +719,196 @@ export class BookingService {
             },
           },
         },
+        payment: {
+          select: {
+            status: true,
+            provider: true,
+            attempts: {
+              orderBy: { createdAt: 'desc' as const },
+              take: 1,
+              select: {
+                provider: true,
+                status: true,
+              },
+            },
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
 
+    console.log('[OwnerBookingsFetch]', {
+      userId,
+      role,
+      count: bookings.length,
+      bookings: bookings.map((b: any) => ({
+        id: b.id,
+        status: b.status,
+        paymentStatus: b.payment?.status,
+        provider: b.payment?.provider,
+        venueId: b.venueId,
+      })),
+    });
+
     return success(bookings, 'Managed bookings retrieved successfully');
+  }
+
+  private async emitBookingCreatedEvents(input: {
+    bookingId: string;
+    venueId: string;
+    fieldId: string;
+    slotId: string;
+    userId: string;
+    bookingStatus: string;
+    slotStatus: string;
+    totalPrice: number;
+    expiresAt?: Date | null;
+  }) {
+    const ownerIds = await this.getVenueOwnerIds(input.venueId);
+    const updatedAt = new Date();
+    const roomPayload = {
+      bookingId: input.bookingId,
+      venueId: input.venueId,
+      fieldId: input.fieldId,
+      userId: input.userId,
+      ownerIds,
+      updatedAt,
+    };
+
+    this.realtimeGateway.emitBookingCreated({
+      ...roomPayload,
+      status: input.bookingStatus,
+      totalPrice: input.totalPrice,
+      expiresAt: input.expiresAt ?? null,
+    });
+
+    if (input.slotStatus === 'LOCKED') {
+      this.realtimeGateway.emitSlotLocked({
+        ...roomPayload,
+        slotId: input.slotId,
+        status: input.slotStatus,
+      });
+      return;
+    }
+
+    this.realtimeGateway.emitSlotBooked({
+      ...roomPayload,
+      slotId: input.slotId,
+      status: input.slotStatus,
+    });
+  }
+
+  private async emitBookingConfirmedEvents(input: {
+    bookingId: string;
+    venueId: string;
+    userId: string;
+    ownerIds: string[];
+    slots: Array<{ id: string; fieldId: string }>;
+  }) {
+    const updatedAt = new Date();
+    this.realtimeGateway.emitBookingConfirmed({
+      bookingId: input.bookingId,
+      venueId: input.venueId,
+      userId: input.userId,
+      ownerIds: input.ownerIds,
+      status: BookingStatus.CONFIRMED,
+      updatedAt,
+    });
+
+    for (const slot of input.slots) {
+      this.realtimeGateway.emitSlotBooked({
+        bookingId: input.bookingId,
+        venueId: input.venueId,
+        fieldId: slot.fieldId,
+        userId: input.userId,
+        ownerIds: input.ownerIds,
+        slotId: slot.id,
+        status: 'BOOKED',
+        updatedAt,
+      });
+    }
+  }
+
+  private emitManualPaymentConfirmedEvents(input: {
+    bookingId: string;
+    paymentId: string;
+    attemptId: string;
+    venueId: string;
+    userId: string;
+    ownerIds: string[];
+    slots: Array<{ id: string; fieldId: string }>;
+  }) {
+    const updatedAt = new Date();
+    const basePayload = {
+      bookingId: input.bookingId,
+      venueId: input.venueId,
+      userId: input.userId,
+      ownerIds: input.ownerIds,
+      updatedAt,
+    };
+
+    this.realtimeGateway.emitPaymentPaid({
+      ...basePayload,
+      paymentId: input.paymentId,
+      attemptId: input.attemptId,
+      status: PaymentStatus.PAID,
+      provider: PaymentProvider.MOMO_MANUAL,
+      paidAt: updatedAt,
+    });
+
+    this.realtimeGateway.emitBookingConfirmed({
+      ...basePayload,
+      status: BookingStatus.CONFIRMED,
+    });
+
+    for (const slot of input.slots) {
+      this.realtimeGateway.emitSlotBooked({
+        ...basePayload,
+        fieldId: slot.fieldId,
+        slotId: slot.id,
+        status: SlotStatus.BOOKED,
+      });
+    }
+  }
+
+  private async emitBookingCancelledEvents(input: {
+    bookingId: string;
+    venueId: string;
+    userId: string;
+    ownerIds: string[];
+    slots: Array<{ id: string; fieldId: string }>;
+  }) {
+    const updatedAt = new Date();
+    this.realtimeGateway.emitBookingCancelled({
+      bookingId: input.bookingId,
+      venueId: input.venueId,
+      userId: input.userId,
+      ownerIds: input.ownerIds,
+      status: BookingStatus.CANCELLED,
+      updatedAt,
+    });
+
+    for (const slot of input.slots) {
+      this.realtimeGateway.emitSlotReleased({
+        bookingId: input.bookingId,
+        venueId: input.venueId,
+        fieldId: slot.fieldId,
+        userId: input.userId,
+        ownerIds: input.ownerIds,
+        slotId: slot.id,
+        status: 'AVAILABLE',
+        updatedAt,
+      });
+    }
+  }
+
+  private async getVenueOwnerIds(venueId: string) {
+    const owners = await this.prisma.venueOwner.findMany({
+      where: { venueId, status: 'APPROVED' },
+      select: { userId: true },
+    });
+
+    return owners.map((owner) => owner.userId);
   }
 
   private parseDateFilter(date?: string): VietnamDayRange | null {
