@@ -111,6 +111,10 @@ export class BookingService {
       throw new NotFoundException('Time slot not found');
     }
 
+    this.logger.log(
+      `[BookingBefore] userId=${userId} fieldId=${dto.fieldId} slotId=${dto.timeSlotId} slotStatus=${slot.status} slotVersion=${slot.version} slotDate=${slot.date.toISOString().slice(0, 10)} slotStart=${slot.startTime.toISOString()} totalPrice=${Number(slot.pricePerSlot)}`,
+    );
+
     if (slot.fieldId !== dto.fieldId) {
       throw new BadRequestException(
         'Time slot does not belong to the specified field',
@@ -177,7 +181,15 @@ export class BookingService {
       return newBooking;
     });
 
+    const afterSlot = await this.prisma.venueSlot.findUnique({
+      where: { id: slot.id },
+      select: { id: true, status: true, version: true },
+    });
+
     this.logger.log(`Booking created: ${booking.id} by user: ${userId}`);
+    this.logger.log(
+      `[BookingAfter] bookingId=${booking.id} userId=${userId} venueId=${venueId} fieldId=${slot.fieldId} slotId=${slot.id} bookingStatus=${booking.status} slotStatus=${afterSlot?.status ?? 'missing'} slotVersion=${afterSlot?.version ?? 'missing'} totalPrice=${Number(totalPrice)} expiresAt=${booking.expiresAt?.toISOString() ?? 'null'}`,
+    );
     console.log('[BookingCreate]', {
       bookingId: booking.id,
       bookingStatus: booking.status,

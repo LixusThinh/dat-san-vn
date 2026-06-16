@@ -175,10 +175,12 @@ export function BookingSheet({
   }, [getToken, manualPayment, router]);
 
   useEffect(() => {
-    if (
-      availableSlots.length > 0 &&
-      !availableSlots.some((slot) => slot.id === selectedSlotId)
-    ) {
+    if (availableSlots.length === 0) {
+      setSelectedSlotId("");
+      return;
+    }
+
+    if (!availableSlots.some((slot) => slot.id === selectedSlotId)) {
       setSelectedSlotId(availableSlots[0]?.id ?? "");
     }
   }, [availableSlots, selectedSlotId]);

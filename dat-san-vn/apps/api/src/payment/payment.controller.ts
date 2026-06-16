@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   InternalServerErrorException,
+  Logger,
   Param,
   ParseUUIDPipe,
   Post,
@@ -28,30 +29,55 @@ import { PaymentService } from './payment.service.js';
 @Controller('payments')
 @UseGuards(ClerkAuthGuard)
 export class PaymentController {
+  private readonly logger = new Logger(PaymentController.name);
+
   constructor(private readonly paymentService: PaymentService) {}
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  createPayment(
+  async createPayment(
     @Body() dto: CreatePaymentDto,
     @CurrentUser() user: AuthUser,
     @Req() request: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.paymentService.createPaymentForBooking(
+    this.logger.log(
+      `[PaymentRequest] userId=${user.id} bookingId=${dto.bookingId} provider=${dto.provider} idempotencyKey=${idempotencyKey ? 'present' : 'missing'} body=${JSON.stringify(dto)}`,
+    );
+
+    const response = await this.paymentService.createPaymentForBooking(
       user.id,
       dto,
       idempotencyKey,
       this.getClientIp(request),
     );
+
+    this.logger.log(
+      `[PaymentResponse] userId=${user.id} bookingId=${dto.bookingId} response=${JSON.stringify(response)}`,
+    );
+
+    return response;
   }
 
   @Get('booking/:bookingId/status')
-  getBookingPaymentStatus(
+  async getBookingPaymentStatus(
     @Param('bookingId', ParseUUIDPipe) bookingId: string,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.paymentService.getPaymentStatusForBooking(user.id, bookingId);
+    this.logger.log(
+      `[PaymentStatusRequest] userId=${user.id} bookingId=${bookingId}`,
+    );
+
+    const response = await this.paymentService.getPaymentStatusForBooking(
+      user.id,
+      bookingId,
+    );
+
+    this.logger.log(
+      `[PaymentStatusResponse] userId=${user.id} bookingId=${bookingId} response=${JSON.stringify(response)}`,
+    );
+
+    return response;
   }
 
   @Post('mock/:attemptId/complete')

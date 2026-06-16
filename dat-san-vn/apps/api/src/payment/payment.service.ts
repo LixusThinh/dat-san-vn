@@ -113,6 +113,10 @@ export class PaymentService {
     idempotencyKey?: string,
     clientIp?: string,
   ) {
+    this.logger.log(
+      `[PaymentStart] userId=${userId} bookingId=${dto.bookingId} provider=${dto.provider} idempotencyKey=${idempotencyKey ? 'present' : 'missing'} clientIp=${clientIp ?? 'unknown'}`,
+    );
+
     const idempotency = await this.paymentIdempotencyService.startOrGet(
       userId,
       dto,
@@ -169,6 +173,18 @@ export class PaymentService {
     const providerService = this.providerRegistry.getProvider(dto.provider);
     const prepared = await this.preparePaymentAttempt(userId, dto);
 
+    this.logger.log(
+      `[PaymentPrepared] userId=${userId} bookingId=${dto.bookingId} provider=${dto.provider} prepared=${JSON.stringify({
+        type: prepared.type,
+        paymentId: prepared.paymentId,
+        attemptId: prepared.attemptId,
+        bookingId: prepared.bookingId,
+        amount: prepared.amount,
+        status: 'status' in prepared ? prepared.status : 'created',
+        expiresAt: prepared.expiresAt,
+      })}`,
+    );
+
     if (idempotencyContext) {
       await this.paymentIdempotencyService.refreshProcessingTtl(
         idempotencyContext,
@@ -201,7 +217,13 @@ export class PaymentService {
         webhookUrl: prepared.webhookUrl,
         clientIp,
       });
+      this.logger.log(
+        `[PaymentProviderResponse] bookingId=${prepared.bookingId} paymentId=${prepared.paymentId} attemptId=${prepared.attemptId} provider=${prepared.provider} hasPaymentUrl=${Boolean(providerResult.paymentUrl)} paymentUrl=${providerResult.paymentUrl ?? 'null'}`,
+      );
     } catch (error) {
+      this.logger.error(
+        `[PaymentProviderError] bookingId=${prepared.bookingId} paymentId=${prepared.paymentId} attemptId=${prepared.attemptId} provider=${prepared.provider} error=${this.getErrorMessage(error)}`,
+      );
       await this.markProviderCreationFailed(prepared, error);
       if (idempotencyContext) {
         await this.paymentIdempotencyService.clear(idempotencyContext);
@@ -216,6 +238,10 @@ export class PaymentService {
       providerResult,
     );
 
+    this.logger.log(
+      `[PaymentFinalized] bookingId=${finalized.bookingId} paymentId=${finalized.paymentId} attemptId=${finalized.attemptId} provider=${finalized.provider} status=${finalized.status} hasPaymentUrl=${Boolean(finalized.paymentUrl)} paymentUrl=${finalized.paymentUrl ?? 'null'}`,
+    );
+
     if (finalized.provider === PaymentProvider.MOMO_MANUAL) {
       await this.emitManualPaymentPendingEvents(finalized.bookingId);
     }
@@ -227,6 +253,8 @@ export class PaymentService {
   }
 
   async getPaymentStatusForBooking(userId: string, bookingId: string) {
+    this.logger.log(`[PaymentStatusLookup] userId=${userId} bookingId=${bookingId}`);
+
     const booking = await this.prisma.booking.findFirst({
       where: { id: bookingId, userId },
       select: {
@@ -249,6 +277,10 @@ export class PaymentService {
     }
 
     const latestAttempt = booking.payment?.attempts[0] ?? null;
+
+    this.logger.log(
+      `[PaymentStatusLookupResult] userId=${userId} bookingId=${bookingId} bookingStatus=${booking.status} paymentId=${booking.payment?.id ?? 'none'} paymentStatus=${booking.payment?.status ?? 'none'} attemptId=${latestAttempt?.id ?? 'none'} attemptStatus=${latestAttempt?.status ?? 'none'}`,
+    );
 
     return success(
       {

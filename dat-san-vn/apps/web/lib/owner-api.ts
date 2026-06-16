@@ -201,12 +201,15 @@ function unwrapApiResponse<T>(payload: ApiEnvelope<T>): T {
 }
 
 async function requestApi<T>(path: string, { token, body, headers, ...init }: RequestApiOptions = {}) {
+  const authHeader = token ? `Bearer ${token}` : undefined;
+  console.log(`[owner-api] Requesting ${path} | Authorization: ${authHeader ? 'present (logged)' : 'missing'} | token=${token?.substring(0, 20)}...`);
+  
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     cache: "no-store",
     headers: {
       ...(body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(authHeader ? { Authorization: authHeader } : {}),
       ...(headers ?? {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),

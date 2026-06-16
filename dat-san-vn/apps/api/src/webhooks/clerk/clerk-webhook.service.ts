@@ -41,7 +41,7 @@ export class ClerkWebhookService {
    * Svix Webhook instance — initialized once with the signing secret.
    * Reused for every incoming request (stateless, thread-safe).
    */
-  private readonly webhook: Webhook;
+  private readonly webhook?: Webhook;
 
   constructor(
     private readonly userService: UserService,
@@ -59,14 +59,26 @@ export class ClerkWebhookService {
      */
     const secret = this.configService.get<string>('CLERK_WEBHOOK_SECRET');
 
-    if (!secret || secret.startsWith('whsec_YOUR')) {
+    if (!secret || secret === '...' || secret.startsWith('whsec_YOUR')) {
       this.logger.warn(
         '[ClerkWebhookService] CLERK_WEBHOOK_SECRET not configured — webhook verification disabled.',
       );
       return;
     }
 
-    this.webhook = new Webhook(secret);
+    try {
+      this.webhook = new Webhook(secret);
+    } catch (error) {
+      if (this.configService.get<string>('NODE_ENV') === 'production') {
+        throw error;
+      }
+
+      this.logger.warn(
+        `[ClerkWebhookService] Invalid CLERK_WEBHOOK_SECRET — webhook verification disabled in development: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   // ─── Signature Verification ────────────────────────────────────────────────
@@ -103,6 +115,10 @@ export class ClerkWebhookService {
     this.logger.debug(
       `[Verify] svix-id=${svixId} svix-timestamp=${svixTimestamp}`,
     );
+
+    if (!this.webhook) {
+      throw new BadRequestException('Clerk webhook secret is not configured');
+    }
 
     // Svix verify() throws WebhookVerificationError on any failure.
     // It returns the parsed payload as `object` — we must narrow the type ourselves.

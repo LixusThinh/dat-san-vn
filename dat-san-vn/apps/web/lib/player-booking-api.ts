@@ -9,6 +9,7 @@ import {
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:3000/api";
+const SHOULD_TRACE_BOOKING_FLOW = process.env.NODE_ENV === "development";
 
 type ApiEnvelope<T> = ApiResponse<T> | T;
 
@@ -81,6 +82,16 @@ function unwrapApiResponse<T>(payload: ApiEnvelope<T>): T {
 }
 
 async function requestApi<T>(path: string, { token, body, headers, ...init }: RequestApiOptions = {}) {
+  if (SHOULD_TRACE_BOOKING_FLOW) {
+    console.info("[BookingApi:request]", {
+      path,
+      method: init.method ?? "GET",
+      hasToken: Boolean(token),
+      body,
+      headers,
+    });
+  }
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     cache: "no-store",
@@ -94,16 +105,27 @@ async function requestApi<T>(path: string, { token, body, headers, ...init }: Re
 
   if (!response.ok) {
     let message = `API request failed with status ${response.status}`;
+    let errorPayload: unknown = null;
 
     try {
-      const errorPayload = (await response.json()) as { message?: string | string[] };
-      if (Array.isArray(errorPayload.message)) {
-        message = errorPayload.message.join(", ");
-      } else if (typeof errorPayload.message === "string") {
-        message = errorPayload.message;
+      errorPayload = await response.json();
+      const typedErrorPayload = errorPayload as { message?: string | string[] };
+      if (Array.isArray(typedErrorPayload.message)) {
+        message = typedErrorPayload.message.join(", ");
+      } else if (typeof typedErrorPayload.message === "string") {
+        message = typedErrorPayload.message;
       }
     } catch {
       // Use status fallback when the API does not return JSON.
+    }
+
+    if (SHOULD_TRACE_BOOKING_FLOW) {
+      console.error("[BookingApi:error]", {
+        path,
+        status: response.status,
+        errorPayload,
+        message,
+      });
     }
 
     throw new Error(message);
@@ -115,7 +137,18 @@ async function requestApi<T>(path: string, { token, body, headers, ...init }: Re
   } catch (e) {
     throw new Error(`API returned invalid JSON (${response.status})`);
   }
-  return unwrapApiResponse(payload);
+  const data = unwrapApiResponse(payload);
+
+  if (SHOULD_TRACE_BOOKING_FLOW) {
+    console.info("[BookingApi:response]", {
+      path,
+      status: response.status,
+      payload,
+      data,
+    });
+  }
+
+  return data;
 }
 
 function getRefundPercent(startsAt: string | null): 0 | 50 | 100 {

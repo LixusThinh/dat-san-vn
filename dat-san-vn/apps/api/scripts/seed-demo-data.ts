@@ -1,6 +1,7 @@
 import 'dotenv/config';
 
 import {
+  BookingStatus,
   FieldSize,
   PrismaClient,
   SlotStatus,
@@ -22,6 +23,7 @@ const prisma = new PrismaClient({
 });
 
 const DEMO_OWNER_EMAIL = 'demo-owner@dat-san-vn.local';
+const DEMO_PLAYER_EMAIL = 'demo-player@dat-san-vn.local';
 const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const SLOT_WINDOW_START_HOUR = 6;
 const SLOT_WINDOW_END_HOUR = 22;
@@ -100,13 +102,71 @@ const demoVenues: DemoVenueInput[] = [
       },
     ],
   },
+  {
+    name: 'DatSanVN Demo Football Arena',
+    description: 'Large football arena with high-quality artificial turf.',
+    address: '100 Football St',
+    district: 'Quan 1',
+    city: 'TP.HCM',
+    pricePerHour: 400000,
+    images: [
+      'https://images.unsplash.com/photo-1518605368461-1ee7c6b24578?auto=format&fit=crop&w=1200&q=80',
+    ],
+    amenities: ['Parking', 'Water', 'Referees', 'Locker'],
+    fields: [
+      { name: 'Pitch 1', sportType: SportType.FOOTBALL, size: FieldSize.FIELD_5, pricePerSlot: 400000 },
+      { name: 'Pitch 2', sportType: SportType.FOOTBALL, size: FieldSize.FIELD_5, pricePerSlot: 400000 },
+      { name: 'Pitch 3', sportType: SportType.FOOTBALL, size: FieldSize.FIELD_7, pricePerSlot: 600000 },
+    ],
+  },
+  {
+    name: 'DatSanVN Demo Pickleball Club',
+    description: 'Premium indoor courts for Pickleball enthusiasts.',
+    address: '200 Pickleball St',
+    district: 'Quan 2',
+    city: 'TP.HCM',
+    pricePerHour: 200000,
+    images: [
+      'https://images.unsplash.com/photo-1622396481328-9b1b78cdd9fd?auto=format&fit=crop&w=1200&q=80',
+    ],
+    amenities: ['Parking', 'Air Conditioning', 'Pro Shop'],
+    fields: [
+      { name: 'Court A', sportType: SportType.PICKLEBALL, size: FieldSize.OTHER, pricePerSlot: 200000 },
+      { name: 'Court B', sportType: SportType.PICKLEBALL, size: FieldSize.OTHER, pricePerSlot: 200000 },
+      { name: 'Court C', sportType: SportType.PICKLEBALL, size: FieldSize.OTHER, pricePerSlot: 200000 },
+      { name: 'Court D', sportType: SportType.PICKLEBALL, size: FieldSize.OTHER, pricePerSlot: 200000 },
+    ],
+  },
+  {
+    name: 'DatSanVN Demo Badminton Center',
+    description: 'High-quality wooden floor courts for badminton.',
+    address: '300 Badminton St',
+    district: 'Quan 7',
+    city: 'TP.HCM',
+    pricePerHour: 150000,
+    images: [
+      'https://images.unsplash.com/photo-1626224583764-f87db24ac4ea?auto=format&fit=crop&w=1200&q=80',
+    ],
+    amenities: ['Parking', 'Restroom', 'Locker', 'Racket Rental'],
+    fields: [
+      { name: 'Court 1', sportType: SportType.BADMINTON, size: FieldSize.OTHER, pricePerSlot: 150000 },
+      { name: 'Court 2', sportType: SportType.BADMINTON, size: FieldSize.OTHER, pricePerSlot: 150000 },
+      { name: 'Court 3', sportType: SportType.BADMINTON, size: FieldSize.OTHER, pricePerSlot: 150000 },
+      { name: 'Court 4', sportType: SportType.BADMINTON, size: FieldSize.OTHER, pricePerSlot: 150000 },
+      { name: 'Court 5', sportType: SportType.BADMINTON, size: FieldSize.OTHER, pricePerSlot: 150000 },
+    ],
+  }
 ];
 
 const stats = {
   owner: { created: 0, reused: 0 },
+  player: { created: 0, reused: 0 },
   venues: { created: 0, reused: 0 },
   fields: { created: 0, reused: 0 },
   slots: { created: 0, reused: 0 },
+  bookings: { created: 0, reused: 0 },
+  reviews: { created: 0, reused: 0 },
+  expiredLocks: { released: 0 },
 };
 
 function getVietnamDateStrings(days: number) {
@@ -133,9 +193,6 @@ function timeOnly(hour: number) {
 }
 
 async function getOrCreateOwner() {
-  // Prefer an OWNER who has already been synced from Clerk (has clerkId).
-  // This prevents the mismatch where the demo-owner user owns venues but
-  // owner@test.com (the real Clerk user) cannot see bookings.
   const clerkOwner = await prisma.user.findFirst({
     where: { role: UserRole.OWNER, isActive: true, clerkId: { not: null } },
     orderBy: { createdAt: 'asc' },
@@ -178,6 +235,30 @@ async function getOrCreateOwner() {
   return owner;
 }
 
+async function getOrCreatePlayer() {
+  const existingPlayer = await prisma.user.findFirst({
+    where: { email: DEMO_PLAYER_EMAIL },
+    select: { id: true },
+  });
+
+  if (existingPlayer) {
+    stats.player.reused += 1;
+    return existingPlayer;
+  }
+
+  const player = await prisma.user.create({
+    data: {
+      email: DEMO_PLAYER_EMAIL,
+      fullName: 'DatSanVN Demo Player',
+      role: UserRole.PLAYER,
+      isActive: true,
+    },
+    select: { id: true },
+  });
+
+  stats.player.created += 1;
+  return player;
+}
 
 async function getOrCreateVenue(ownerId: string, input: DemoVenueInput) {
   const existing = await prisma.venue.findFirst({
@@ -273,6 +354,7 @@ async function getOrCreateField(venueId: string, input: DemoFieldInput) {
 
 async function getOrCreateSlots(fieldId: string, pricePerSlot: number) {
   const dateStrings = getVietnamDateStrings(7);
+  const slotsCreated = [];
 
   for (const dateString of dateStrings) {
     const date = dateOnly(dateString);
@@ -291,15 +373,20 @@ async function getOrCreateSlots(fieldId: string, pricePerSlot: number) {
           date,
           startTime,
         },
-        select: { id: true },
+        select: { id: true, status: true },
       });
 
       if (existing) {
+        await prisma.venueSlot.update({
+          where: { id: existing.id },
+          data: { pricePerSlot },
+        });
         stats.slots.reused += 1;
+        slotsCreated.push(existing);
         continue;
       }
 
-      await prisma.venueSlot.create({
+      const slot = await prisma.venueSlot.create({
         data: {
           fieldId,
           date,
@@ -311,23 +398,143 @@ async function getOrCreateSlots(fieldId: string, pricePerSlot: number) {
       });
 
       stats.slots.created += 1;
+      slotsCreated.push(slot);
     }
   }
+
+  return slotsCreated;
+}
+
+async function getOrCreateSampleBookingAndReview(
+  venueId: string,
+  playerId: string,
+  slots: { id: string, status: string }[],
+  pricePerSlot: number
+) {
+  const existingBooking = await prisma.booking.findFirst({
+    where: { venueId, userId: playerId, status: BookingStatus.COMPLETED },
+    select: { id: true }
+  });
+
+  if (existingBooking) {
+    stats.bookings.reused += 1;
+    
+    const existingReview = await prisma.review.findFirst({
+      where: { bookingId: existingBooking.id }
+    });
+    
+    if (existingReview) {
+      stats.reviews.reused += 1;
+    } else {
+      await prisma.review.create({
+        data: {
+          venueId,
+          userId: playerId,
+          bookingId: existingBooking.id,
+          rating: 5,
+          comment: 'Great demo venue, highly recommended!',
+        }
+      });
+      stats.reviews.created += 1;
+    }
+    return;
+  }
+
+  const availableSlot = slots.find(s => s.status === SlotStatus.AVAILABLE);
+  if (!availableSlot) return; 
+
+  const booking = await prisma.booking.create({
+    data: {
+      userId: playerId,
+      venueId,
+      status: BookingStatus.COMPLETED,
+      totalPrice: pricePerSlot,
+      bookingSlots: {
+        create: {
+          venueSlotId: availableSlot.id
+        }
+      }
+    }
+  });
+  
+  await prisma.venueSlot.update({
+    where: { id: availableSlot.id },
+    data: { status: SlotStatus.BOOKED }
+  });
+
+  stats.bookings.created += 1;
+
+  await prisma.review.create({
+    data: {
+      venueId,
+      userId: playerId,
+      bookingId: booking.id,
+      rating: 5,
+      comment: 'Excellent facilities and easy to book.',
+    }
+  });
+
+  const venueReviews = await prisma.review.findMany({ where: { venueId } });
+  const avg = venueReviews.reduce((sum, r) => sum + r.rating, 0) / venueReviews.length;
+  await prisma.venue.update({
+    where: { id: venueId },
+    data: {
+      rating: avg,
+      avgRating: avg,
+      reviewCount: venueReviews.length
+    }
+  });
+
+  stats.reviews.created += 1;
+}
+
+async function releaseExpiredDemoLocks() {
+  const result = await prisma.venueSlot.updateMany({
+    where: {
+      status: SlotStatus.LOCKED,
+      bookingSlots: {
+        every: {
+          booking: {
+            status: 'CANCELLED',
+          },
+        },
+      },
+    },
+    data: { status: SlotStatus.AVAILABLE, version: { increment: 1 } },
+  });
+
+  stats.expiredLocks.released += result.count;
 }
 
 async function main() {
   console.log('Seeding DatSanVN demo data...');
 
   const owner = await getOrCreateOwner();
+  const player = await getOrCreatePlayer();
 
   for (const venueInput of demoVenues) {
     const venue = await getOrCreateVenue(owner.id, venueInput);
 
-    for (const fieldInput of venueInput.fields) {
+    let firstFieldSlots: { id: string, status: string }[] = [];
+    let pricePerSlot = 0;
+
+    for (let i = 0; i < venueInput.fields.length; i++) {
+      const fieldInput = venueInput.fields[i];
       const field = await getOrCreateField(venue.id, fieldInput);
-      await getOrCreateSlots(field.id, fieldInput.pricePerSlot);
+      const slots = await getOrCreateSlots(field.id, fieldInput.pricePerSlot);
+      
+      if (i === 0) {
+        firstFieldSlots = slots;
+        pricePerSlot = fieldInput.pricePerSlot;
+      }
+    }
+
+    if (firstFieldSlots.length > 0) {
+      await getOrCreateSampleBookingAndReview(venue.id, player.id, firstFieldSlots, pricePerSlot);
     }
   }
+
+  await releaseExpiredDemoLocks();
 
   const totalSlots = await prisma.venueSlot.count();
   const availableSlots = await prisma.venueSlot.count({
@@ -337,17 +544,27 @@ async function main() {
   console.log('');
   console.log('Demo seed summary');
   console.log(
-    `Owner:  created ${stats.owner.created}, reused ${stats.owner.reused}`,
+    `Owner:    created ${stats.owner.created}, reused ${stats.owner.reused}`,
   );
   console.log(
-    `Venues: created ${stats.venues.created}, reused ${stats.venues.reused}`,
+    `Player:   created ${stats.player.created}, reused ${stats.player.reused}`,
   );
   console.log(
-    `Fields: created ${stats.fields.created}, reused ${stats.fields.reused}`,
+    `Venues:   created ${stats.venues.created}, reused ${stats.venues.reused}`,
   );
   console.log(
-    `Slots:  created ${stats.slots.created}, reused ${stats.slots.reused}`,
+    `Fields:   created ${stats.fields.created}, reused ${stats.fields.reused}`,
   );
+  console.log(
+    `Slots:    created ${stats.slots.created}, reused ${stats.slots.reused}`,
+  );
+  console.log(
+    `Bookings: created ${stats.bookings.created}, reused ${stats.bookings.reused}`,
+  );
+  console.log(
+    `Reviews:  created ${stats.reviews.created}, reused ${stats.reviews.reused}`,
+  );
+  console.log(`Expired locks released: ${stats.expiredLocks.released}`);
   console.log(`Slot totals: ${totalSlots} total, ${availableSlots} available`);
 }
 

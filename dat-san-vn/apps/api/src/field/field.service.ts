@@ -146,6 +146,7 @@ export class FieldService {
     const field = await this.getFieldOrFail(fieldId);
 
     let date: Date;
+    let requestedDate: string;
 
     try {
       // Slot availability is shown by Vietnam business calendar day. Avoid
@@ -153,10 +154,15 @@ export class FieldService {
       const dateRange = dateStr
         ? getVietnamDayRangeFromDateString(dateStr)
         : getVietnamDayRange();
+      requestedDate = dateRange.date;
       date = dateOnly(dateRange.date);
     } catch {
       throw new BadRequestException('Invalid date format');
     }
+
+    this.logger.log(
+      `[SlotAvailabilityRequest] fieldId=${fieldId} date=${requestedDate} dbDate=${date.toISOString().slice(0, 10)}`,
+    );
 
     const slots = await this.prisma.venueSlot.findMany({
       where: {
@@ -166,6 +172,13 @@ export class FieldService {
       },
       orderBy: { startTime: 'asc' },
     });
+
+    this.logger.log(
+      `[SlotAvailabilityResponse] fieldId=${fieldId} date=${requestedDate} count=${slots.length} slotIds=${slots
+        .slice(0, 10)
+        .map((slot) => slot.id)
+        .join(',')}`,
+    );
 
     return success(slots, 'Available time slots retrieved successfully');
   }

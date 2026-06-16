@@ -24,6 +24,7 @@ import {
 } from '../common/optimistic-lock.guard.js';
 import type { AuthUser } from '../auth/interfaces/auth-user.interface.js';
 import { UploadStorageService } from '../upload/upload-storage.service.js';
+import { getVietnamDayRange } from '../common/helpers/vietnam-day-range.helper.js';
 
 /**
  * Safely parse JSON strings or return the value if it's already an array.
@@ -50,6 +51,10 @@ function timeOnlyFromQuery(value: string) {
   return new Date(
     Date.UTC(1970, 0, 1, Number(hourRaw), Number(minuteRaw), 0, 0),
   );
+}
+
+function dateOnly(dateString: string) {
+  return new Date(`${dateString}T00:00:00.000Z`);
 }
 
 @Injectable()
@@ -198,12 +203,31 @@ export class VenueService {
   }
 
   async findOne(id: string) {
+    this.logger.log(`[VenueDetailRequest] venueId=${id}`);
+    const today = dateOnly(getVietnamDayRange().date);
     const venue = await this.prisma.venue.findUnique({
       where: { id },
       include: {
         fields: {
           where: { isActive: true },
           orderBy: { name: 'asc' },
+          include: {
+            slots: {
+              where: {
+                status: 'AVAILABLE',
+                date: { gte: today },
+              },
+              orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+              take: 1,
+              select: {
+                id: true,
+                date: true,
+                startTime: true,
+                endTime: true,
+                pricePerSlot: true,
+              },
+            },
+          },
         },
         owners: {
           include: {
@@ -228,9 +252,21 @@ export class VenueService {
     // Map Prisma venue to Frontend VenueDetail shape
     const images = safeJsonParse(venue.images, []);
     const amenities = safeJsonParse(venue.amenities, []);
+    const fields = venue.fields.map(({ slots, ...field }) => {
+      const firstAvailableSlot = slots[0] ?? null;
+
+      return {
+        ...field,
+        pricePerSlot: firstAvailableSlot
+          ? Number(firstAvailableSlot.pricePerSlot)
+          : null,
+        availableSlots: firstAvailableSlot ? [firstAvailableSlot] : [],
+      };
+    });
 
     const mappedVenue = {
       ...venue,
+      fields,
       pricePerHour: venue.pricePerHour ? Number(venue.pricePerHour) : null,
       images,
       amenities,
@@ -245,6 +281,10 @@ export class VenueService {
       distanceKm: 0,
       reviewCount: venue._count?.reviews || 0,
     };
+
+    this.logger.log(
+      `[VenueDetailResponse] venueId=${id} fields=${fields.length} firstField=${fields[0]?.id ?? 'none'} firstFieldAvailableSlots=${fields[0]?.availableSlots.length ?? 0}`,
+    );
 
     return success(mappedVenue, 'Venue retrieved successfully');
   }

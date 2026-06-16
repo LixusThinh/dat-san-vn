@@ -11,6 +11,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { BookingService } from './booking.service.js';
 import { CancelBookingDto, CreateBookingDto } from './dto/index.js';
@@ -26,17 +27,23 @@ import type { AuthUser } from '../auth/interfaces/auth-user.interface.js';
 @Controller('bookings')
 @UseGuards(ClerkAuthGuard, RolesGuard)
 export class BookingController {
+  private readonly logger = new Logger(BookingController.name);
+
   constructor(private readonly bookingService: BookingService) {}
 
   @Post()
   @Roles(UserRole.PLAYER, UserRole.ADMIN, UserRole.OWNER)
   @HttpCode(HttpStatus.CREATED)
-  create(
+  async create(
     @Body() dto: CreateBookingDto,
     @CurrentUser() user: AuthUser,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.bookingService.createBooking(
+    this.logger.log(
+      `[BookingRequest] userId=${user.id} role=${user.role} fieldId=${dto.fieldId} slotId=${dto.timeSlotId} idempotencyKey=${idempotencyKey ? 'present' : 'missing'} body=${JSON.stringify(dto)}`,
+    );
+
+    const response = await this.bookingService.createBooking(
       user.id,
       {
         ...dto,
@@ -44,6 +51,12 @@ export class BookingController {
       },
       idempotencyKey,
     );
+
+    this.logger.log(
+      `[BookingResponse] userId=${user.id} fieldId=${dto.fieldId} slotId=${dto.timeSlotId} response=${JSON.stringify(response)}`,
+    );
+
+    return response;
   }
 
   @Get('me')

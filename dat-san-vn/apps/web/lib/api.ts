@@ -16,6 +16,7 @@ const API_BASE_URL =
   "http://localhost:3000/api";
 const USE_MOCK_API_FALLBACK =
   process.env.NEXT_PUBLIC_USE_MOCK_API_FALLBACK === "true";
+const SHOULD_TRACE_BOOKING_FLOW = process.env.NODE_ENV === "development";
 
 type ApiErrorPayload = {
   error?: string;
@@ -35,6 +36,17 @@ async function fetchApi<T>(
   fallbackData: T,
   init?: RequestInit,
 ): Promise<ApiResponse<T>> {
+  const shouldTrace =
+    SHOULD_TRACE_BOOKING_FLOW &&
+    (/^\/venues\/[^/?]+$/.test(path) || /^\/fields\/[^/?]+\/slots/.test(path));
+
+  if (shouldTrace) {
+    console.info("[BookingFlow:request]", {
+      path,
+      method: init?.method ?? "GET",
+    });
+  }
+
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
@@ -57,7 +69,20 @@ async function fetchApi<T>(
       throw new Error(getErrorMessage(response.status, errorPayload));
     }
 
-    return (await response.json()) as ApiResponse<T>;
+    const payload = (await response.json()) as ApiResponse<T>;
+
+    if (shouldTrace) {
+      console.info("[BookingFlow:response]", {
+        path,
+        statusCode: payload.statusCode,
+        message: payload.message,
+        data: Array.isArray(payload.data)
+          ? { count: payload.data.length, sample: payload.data.slice(0, 3) }
+          : payload.data,
+      });
+    }
+
+    return payload;
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unknown API error";

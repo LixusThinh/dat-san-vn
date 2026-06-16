@@ -75,7 +75,12 @@ export class ClerkAuthGuard implements CanActivate {
     const authHeader: string | undefined =
       request.headers?.authorization ?? undefined;
 
+    this.logger.log(
+      `[AuthRequest] path=${request.method ?? 'UNKNOWN'} ${request.originalUrl ?? request.url ?? 'unknown'} authorization=${authHeader ? 'present' : 'missing'}`,
+    );
+
     if (!authHeader || typeof authHeader !== 'string') {
+      this.logger.warn('[AuthFailure] Missing Authorization header');
       throw new UnauthorizedException(
         'Missing Authorization header. Expected: Bearer <token>',
       );
@@ -84,6 +89,7 @@ export class ClerkAuthGuard implements CanActivate {
     const trimmed = authHeader.trim();
 
     if (!trimmed.startsWith('Bearer ')) {
+      this.logger.warn('[AuthFailure] Invalid Authorization header format');
       throw new UnauthorizedException(
         'Invalid Authorization header format. Expected: Bearer <token>',
       );
@@ -92,6 +98,7 @@ export class ClerkAuthGuard implements CanActivate {
     const token = trimmed.slice(7).trim();
 
     if (!token) {
+      this.logger.warn('[AuthFailure] Empty bearer token');
       throw new UnauthorizedException('Empty token in Authorization header');
     }
 
@@ -118,6 +125,10 @@ export class ClerkAuthGuard implements CanActivate {
       if (!clerkUserId) {
         throw new Error('JWT payload missing `sub` claim');
       }
+
+      this.logger.log(
+        `[AuthJwtVerified] path=${request.method ?? 'UNKNOWN'} ${request.originalUrl ?? request.url ?? 'unknown'} clerkUserId=${clerkUserId}`,
+      );
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Unknown verification error';
@@ -206,6 +217,10 @@ export class ClerkAuthGuard implements CanActivate {
       );
       throw new UnauthorizedException('Account has been deactivated');
     }
+
+    this.logger.log(
+      `[AuthUserResolved] dbUserId=${user.id} clerkId=${user.clerkId ?? clerkUserId} email=${user.email} role=${user.role}`,
+    );
 
     // ── Step 5: Query staff venues ───────────────────────────────────────
     const staffRecords = await this.prisma.venueStaff.findMany({
