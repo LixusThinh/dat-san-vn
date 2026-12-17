@@ -77,10 +77,10 @@ export function joinFieldRoom(fieldId: string) {
   getRealtimeSocket().emit("joinField", { fieldId });
 }
 
-export function joinUserRoom(userId: string) {
-  getRealtimeSocket().emit("joinUser", { userId });
+export function joinUserRoom(userId: string, token: string) {
+  getRealtimeSocket().emit("joinUser", { userId, token });
 }
 
-export function joinOwnerRoom(ownerId: string) {
-  getRealtimeSocket().emit("joinOwner", { ownerId });
+export function joinOwnerRoom(ownerId: string, token: string) {
+  getRealtimeSocket().emit("joinOwner", { ownerId, token });
 }

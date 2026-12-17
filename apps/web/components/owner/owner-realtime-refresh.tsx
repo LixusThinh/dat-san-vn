@@ -71,7 +71,8 @@ export function OwnerRealtimeRefresh({
 
       if (!cancelled && resolvedOwnerId) {
         console.log("[OwnerRealtime] joinOwner", resolvedOwnerId);
-        joinOwnerRoom(resolvedOwnerId);
+        const token = await getToken();
+        if (token && !cancelled) joinOwnerRoom(resolvedOwnerId, token);
       }
     })();
 

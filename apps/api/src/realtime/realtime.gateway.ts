@@ -1,4 +1,7 @@
 import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { verifyToken } from '@clerk/backend';
+import { PrismaService } from '../prisma/prisma.service.js';
 import {
   ConnectedSocket,
   MessageBody,
@@ -13,6 +16,7 @@ type RoomJoinPayload = {
   fieldId?: string;
   userId?: string;
   ownerId?: string;
+  token?: string;
 };
 
 type RealtimeRoomPayload = {
@@ -60,6 +64,8 @@ export class RealtimeGateway {
 
   private readonly logger = new Logger(RealtimeGateway.name);
 
+  constructor(private readonly config: ConfigService, private readonly prisma: PrismaService) {}
+
   handleConnection(client: Socket) {
     this.logger.log(`Realtime client connected: ${client.id}`);
   }
@@ -85,47 +91,47 @@ export class RealtimeGateway {
   }
 
   @SubscribeMessage('joinUser')
-  joinUser(
+  async joinUser(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: RoomJoinPayload,
   ) {
-    return this.joinRoom(client, 'user', payload.userId);
+    return this.joinPrivateRoom(client, 'user', payload.userId, payload.token);
   }
 
   @SubscribeMessage('joinOwner')
-  joinOwner(
+  async joinOwner(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: RoomJoinPayload,
   ) {
-    return this.joinRoom(client, 'owner', payload.ownerId);
+    return this.joinPrivateRoom(client, 'owner', payload.ownerId, payload.token);
   }
 
   emitBookingCreated(payload: BookingRealtimePayload) {
-    this.emitToRooms('booking.created', payload);
+    this.emitPrivate('booking.created', payload);
   }
 
   emitSlotLocked(payload: SlotRealtimePayload) {
-    this.emitToRooms('slot.locked', payload);
+    this.emitPublicSlot('slot.locked', payload);
   }
 
   emitPaymentPaid(payload: PaymentRealtimePayload) {
-    this.emitToRooms('payment.paid', payload);
+    this.emitPrivate('payment.paid', payload);
   }
 
   emitBookingConfirmed(payload: BookingRealtimePayload) {
-    this.emitToRooms('booking.confirmed', payload);
+    this.emitPrivate('booking.confirmed', payload);
   }
 
   emitSlotBooked(payload: SlotRealtimePayload) {
-    this.emitToRooms('slot.booked', payload);
+    this.emitPublicSlot('slot.booked', payload);
   }
 
   emitBookingCancelled(payload: BookingRealtimePayload) {
-    this.emitToRooms('booking.cancelled', payload);
+    this.emitPrivate('booking.cancelled', payload);
   }
 
   emitSlotReleased(payload: SlotRealtimePayload) {
-    this.emitToRooms('slot.released', payload);
+    this.emitPublicSlot('slot.released', payload);
   }
 
   private joinRoom(client: Socket, prefix: string, id?: string) {
@@ -139,47 +145,36 @@ export class RealtimeGateway {
     return { ok: true, room };
   }
 
-  private emitToRooms(event: string, payload: RealtimeRoomPayload) {
-    if (!this.server) {
-      return;
+  private async joinPrivateRoom(client: Socket, prefix: 'user' | 'owner', id?: string, token?: string) {
+    if (!this.isNonEmptyString(id) || !this.isNonEmptyString(token)) return { ok: false, error: 'Authentication required' };
+    try {
+      const jwtKey = this.config.get<string>('clerk.jwtKey');
+      const secretKey = this.config.get<string>('clerk.secretKey');
+      const verified = await verifyToken(token, jwtKey ? { jwtKey } : { secretKey: secretKey! });
+      const user = await this.prisma.user.findUnique({ where: { clerkId: verified.sub }, select: { id: true, isActive: true } });
+      if (!user?.isActive || user.id !== id) return { ok: false, error: 'Permission denied' };
+      return this.joinRoom(client, prefix, id);
+    } catch {
+      return { ok: false, error: 'Authentication failed' };
     }
+  }
 
-    const rooms = this.resolveRooms(payload);
-    if (rooms.length === 0) {
-      this.server.emit(event, payload);
-      return;
-    }
-
-    let target = this.server.to(rooms[0]);
-    for (const room of rooms.slice(1)) {
-      target = target.to(room);
-    }
-
+  private emitPrivate(event: string, payload: RealtimeRoomPayload) {
+    if (!this.server) return;
+    const ids = [payload.userId, ...(payload.ownerIds ?? [])].filter(this.isNonEmptyString);
+    if (ids.length === 0) return;
+    const rooms = new Set(ids.flatMap((id) => [`user:${id}`, `owner:${id}`]));
+    const [first, ...rest] = [...rooms];
+    let target = this.server.to(first);
+    for (const room of rest) target = target.to(room);
     target.emit(event, payload);
   }
 
-  private resolveRooms(payload: RealtimeRoomPayload) {
-    const rooms = new Set<string>();
-
-    if (this.isNonEmptyString(payload.venueId)) {
-      rooms.add(`venue:${payload.venueId}`);
-    }
-
-    if (this.isNonEmptyString(payload.fieldId)) {
-      rooms.add(`field:${payload.fieldId}`);
-    }
-
-    if (this.isNonEmptyString(payload.userId)) {
-      rooms.add(`user:${payload.userId}`);
-    }
-
-    for (const ownerId of payload.ownerIds ?? []) {
-      if (this.isNonEmptyString(ownerId)) {
-        rooms.add(`owner:${ownerId}`);
-      }
-    }
-
-    return [...rooms];
+  private emitPublicSlot(event: string, payload: SlotRealtimePayload) {
+    if (!this.server) return;
+    const publicPayload = { venueId: payload.venueId, fieldId: payload.fieldId, slotId: payload.slotId, status: payload.status, updatedAt: payload.updatedAt };
+    if (payload.fieldId) this.server.to(`field:${payload.fieldId}`).emit(event, publicPayload);
+    if (payload.venueId) this.server.to(`venue:${payload.venueId}`).emit(event, publicPayload);
   }
 
   private isNonEmptyString(value: unknown): value is string {

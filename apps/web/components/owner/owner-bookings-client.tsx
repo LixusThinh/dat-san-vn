@@ -92,7 +92,7 @@ export function OwnerBookingsClient({
       try {
         const profile = await getCurrentUserProfile(token);
         if (!cancelled && profile?.id) {
-          joinOwnerRoom(profile.id);
+          joinOwnerRoom(profile.id, token);
         }
       } catch {
         // Keep REST polling as the fallback when profile lookup is unavailable.
