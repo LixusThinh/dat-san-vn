@@ -138,7 +138,10 @@ export class BookingService {
     const totalPrice = slot.pricePerSlot;
     const expiresAt = isWalkIn
       ? null
-      : this.bookingExpirationService.getExpirationDate();
+      : new Date(Math.min(
+          this.bookingExpirationService.getExpirationDate().getTime(),
+          venueSlotStartUtc(slot.date, slot.startTime).getTime(),
+        ));
 
     const booking = await this.prisma.$transaction(async (tx) => {
       // Re-verify strictly with update status assert
@@ -579,18 +582,13 @@ export class BookingService {
           });
           assertOptimisticUpdate(bookingUpdate);
 
+          // Record the amount due. A provider refund must be confirmed separately.
           if (refundAmount > 0) {
-            await tx.payment.updateMany({
+            const paymentUpdate = await tx.payment.updateMany({
               where: { bookingId, status: PaymentStatus.PAID },
-              data: {
-                refundAmount,
-                refundedAt: new Date(),
-                status:
-                  refundPercent === 100
-                    ? PaymentStatus.REFUNDED_FULL
-                    : PaymentStatus.REFUNDED_HALF,
-              },
+              data: { refundAmount, version: { increment: 1 } },
             });
+            assertOptimisticUpdate(paymentUpdate, 'Payment state changed during cancellation');
           }
 
           // Release slots back to AVAILABLE
@@ -632,7 +630,9 @@ export class BookingService {
         ...updated,
         refundPercent,
       },
-      `Đã hủy booking. Hoàn tiền ${refundPercent}% (${refundAmount})`,
+      refundAmount > 0
+        ? `Đã hủy booking. Cần xử lý hoàn tiền ${refundPercent}% (${refundAmount})`
+        : 'Đã hủy booking. Không có khoản tiền cần hoàn',
     );
   }
 

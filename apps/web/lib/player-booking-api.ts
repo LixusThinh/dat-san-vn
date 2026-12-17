@@ -22,6 +22,7 @@ interface RawPlayerBooking {
   cancelledAt?: string | null;
   createdAt: string;
   expiresAt?: string | null;
+  payment?: { status: string; amount?: number | string } | null;
   venue: {
     id: string;
     name: string;
@@ -180,8 +181,8 @@ function mapPlayerBooking(booking: RawPlayerBooking): PlayerBooking {
     status: booking.status,
     totalPrice: toNumber(booking.totalPrice),
     refundAmount: toNumber(booking.refundAmount),
-    refundPercent: getRefundPercent(startsAt),
-    canCancel: ["PENDING", "CONFIRMED"].includes(booking.status),
+    refundPercent: booking.payment?.status === "PAID" ? getRefundPercent(startsAt) : 0,
+    canCancel: ["PENDING", "CONFIRMED"].includes(booking.status) && Boolean(startsAt && new Date(startsAt).getTime() > Date.now()),
     cancelledAt: booking.cancelledAt ?? null,
     cancelReason: booking.cancelReason ?? null,
     expiresAt: booking.expiresAt ?? null,

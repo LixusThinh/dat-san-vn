@@ -27,6 +27,9 @@ describe('booking cancellation and confirmation rules', () => {
     const {subject, prisma} = service(booking('2030-01-03'), {status: PaymentStatus.PAID, amount: 150000});
     await subject.cancelBooking('booking', 'player');
     expect(prisma.payment.updateMany).toHaveBeenCalledWith(expect.objectContaining({where: {bookingId: 'booking', status: PaymentStatus.PAID}, data: expect.objectContaining({refundAmount: 150000})}));
+    const paymentChange = prisma.payment.updateMany.mock.calls[0][0].data;
+    expect(paymentChange.status).toBeUndefined();
+    expect(paymentChange.refundedAt).toBeUndefined();
   });
   it('rejects cancellation after kickoff', async () => {
     const {subject} = service(booking('2030-01-01'));
