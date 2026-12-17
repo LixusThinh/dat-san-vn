@@ -126,6 +126,13 @@ export class BookingService {
       throw new BadRequestException('Time slot is no longer available');
     }
 
+    if (!slot.field.isActive || !slot.field.venue.isActive || slot.field.venue.deletedAt) {
+      throw new BadRequestException('Field or venue is not active');
+    }
+    if (venueSlotStartUtc(slot.date, slot.startTime).getTime() <= Date.now()) {
+      throw new BadRequestException('Time slot has already started');
+    }
+
     // 2. Create booking and lock slot within transaction
     const venueId = slot.field.venue.id;
     const totalPrice = slot.pricePerSlot;
@@ -136,7 +143,7 @@ export class BookingService {
     const booking = await this.prisma.$transaction(async (tx) => {
       // Re-verify strictly with update status assert
       const updatedSlot = await tx.venueSlot.updateMany({
-        where: { id: slot.id, status: 'AVAILABLE' },
+        where: { id: slot.id, status: 'AVAILABLE', version: slot.version },
         data: {
           status: isWalkIn ? 'BOOKED' : 'LOCKED',
           version: { increment: 1 },
@@ -255,6 +262,10 @@ export class BookingService {
       );
     }
 
+    if (!booking.expiresAt || booking.expiresAt.getTime() <= Date.now()) {
+      throw new BadRequestException('Booking has expired');
+    }
+
     const updated = await withOptimisticLock(
       () =>
         this.prisma.$transaction(async (tx) => {
@@ -263,6 +274,7 @@ export class BookingService {
               id: bookingId,
               version: booking.version,
               status: 'PENDING',
+              expiresAt: { gt: new Date() },
             },
             data: {
               status: 'CONFIRMED',
@@ -360,6 +372,10 @@ export class BookingService {
       );
     }
 
+    if (!booking.expiresAt || booking.expiresAt.getTime() <= Date.now()) {
+      throw new BadRequestException('Booking has expired');
+    }
+
     const manualAttempt = booking.payment?.attempts[0] ?? null;
     if (
       !booking.payment ||
@@ -417,6 +433,7 @@ export class BookingService {
         where: {
           id: booking.id,
           status: BookingStatus.PENDING,
+          expiresAt: { gt: now },
         },
         data: {
           status: BookingStatus.CONFIRMED,
@@ -529,8 +546,18 @@ export class BookingService {
       throw new BadRequestException(`Booking is already ${booking.status}`);
     }
 
-    const refundPercent = this.getRefundPercent(this.getBookingStartDate(booking.bookingSlots));
-    const refundAmount = Number(booking.totalPrice) * (refundPercent / 100);
+    const bookingStart = this.getBookingStartDate(booking.bookingSlots);
+    if (bookingStart.getTime() <= Date.now()) {
+      throw new BadRequestException('Cannot cancel a booking after its start time');
+    }
+    const paidPayment = await this.prisma.payment.findUnique({
+      where: { bookingId },
+      select: { status: true, amount: true },
+    });
+    const refundPercent = paidPayment?.status === PaymentStatus.PAID
+      ? this.getRefundPercent(bookingStart) : 0;
+    const refundAmount = paidPayment?.status === PaymentStatus.PAID
+      ? Number(paidPayment.amount) * refundPercent / 100 : 0;
 
     const updated = await withOptimisticLock(
       () =>
@@ -554,7 +581,7 @@ export class BookingService {
 
           if (refundAmount > 0) {
             await tx.payment.updateMany({
-              where: { bookingId },
+              where: { bookingId, status: PaymentStatus.PAID },
               data: {
                 refundAmount,
                 refundedAt: new Date(),

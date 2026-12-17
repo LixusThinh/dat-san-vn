@@ -3,6 +3,7 @@
 // CRUD operations for fields (sân con) within a venue
 // ============================================================
 
+import { venueSlotStartUtc } from '@dat-san-vn/types';
 import {
   Injectable,
   Logger,
@@ -173,14 +174,16 @@ export class FieldService {
       orderBy: { startTime: 'asc' },
     });
 
+    const futureSlots = slots.filter((slot) => venueSlotStartUtc(slot.date, slot.startTime).getTime() > Date.now());
+
     this.logger.log(
-      `[SlotAvailabilityResponse] fieldId=${fieldId} date=${requestedDate} count=${slots.length} slotIds=${slots
+      `[SlotAvailabilityResponse] fieldId=${fieldId} date=${requestedDate} count=${futureSlots.length} slotIds=${slots
         .slice(0, 10)
         .map((slot) => slot.id)
         .join(',')}`,
     );
 
-    return success(slots, 'Available time slots retrieved successfully');
+    return success(futureSlots, 'Available time slots retrieved successfully');
   }
 
   private async getFieldOrFail(id: string) {
