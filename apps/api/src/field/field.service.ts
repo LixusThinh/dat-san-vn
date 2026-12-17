@@ -177,7 +177,7 @@ export class FieldService {
     const futureSlots = slots.filter((slot) => venueSlotStartUtc(slot.date, slot.startTime).getTime() > Date.now());
 
     this.logger.log(
-      `[SlotAvailabilityResponse] fieldId=${fieldId} date=${requestedDate} count=${futureSlots.length} slotIds=${slots
+      `[SlotAvailabilityResponse] fieldId=${fieldId} date=${requestedDate} count=${futureSlots.length} slotIds=${futureSlots
         .slice(0, 10)
         .map((slot) => slot.id)
         .join(',')}`,
