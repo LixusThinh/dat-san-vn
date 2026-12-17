@@ -732,6 +732,18 @@ export class PaymentService {
         throw new ConflictException('PAYMENT_ATTEMPT_IN_PROGRESS');
       }
 
+      const otherProviderAttempt = await tx.paymentAttempt.findFirst({
+        where: {
+          paymentId: payment.id,
+          provider: { not: dto.provider },
+          status: { in: [PaymentAttemptStatus.PENDING, PaymentAttemptStatus.PROCESSING] },
+          expiresAt: { gt: now },
+        },
+      });
+      if (otherProviderAttempt) {
+        throw new ConflictException('PAYMENT_ATTEMPT_IN_PROGRESS');
+      }
+
       const attempt = await tx.paymentAttempt.create({
         data: {
           paymentId: payment.id,
@@ -773,8 +785,8 @@ export class PaymentService {
     >,
   ) {
     return this.prisma.$transaction(async (tx) => {
-      const attempt = await tx.paymentAttempt.update({
-        where: { id: prepared.attemptId },
+      const attemptUpdate = await tx.paymentAttempt.updateMany({
+        where: { id: prepared.attemptId, status: PaymentAttemptStatus.PENDING },
         data: {
           status:
             prepared.provider === PaymentProvider.MOMO_MANUAL
@@ -784,12 +796,13 @@ export class PaymentService {
           rawCreateResponse: providerResult.rawProviderResponse,
         },
       });
+      if (attemptUpdate.count !== 1) {
+        throw new ConflictException('Payment attempt changed while contacting provider');
+      }
 
-      await tx.payment.update({
-        where: { id: prepared.paymentId },
+      const paymentUpdate = await tx.payment.updateMany({
+        where: { id: prepared.paymentId, status: PaymentStatus.PENDING, provider: prepared.provider },
         data: {
-          status: PaymentStatus.PENDING,
-          provider: prepared.provider,
           method: this.toPaymentMethod(prepared.provider),
           expiresAt: prepared.expiresAt,
           failedAt: null,
@@ -798,6 +811,10 @@ export class PaymentService {
           version: { increment: 1 },
         },
       });
+      if (paymentUpdate.count !== 1) {
+        throw new ConflictException('Payment changed while contacting provider');
+      }
+      const attempt = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: prepared.attemptId } });
 
       return {
         type: 'reused' as const,
@@ -822,8 +839,8 @@ export class PaymentService {
     const failureMessage = this.getErrorMessage(error);
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.paymentAttempt.update({
-        where: { id: prepared.attemptId },
+      const attemptUpdate = await tx.paymentAttempt.updateMany({
+        where: { id: prepared.attemptId, status: PaymentAttemptStatus.PENDING },
         data: {
           status: PaymentAttemptStatus.FAILED,
           failedAt: new Date(),
@@ -832,9 +849,10 @@ export class PaymentService {
           rawCreateResponse: this.serializeProviderError(error),
         },
       });
+      if (attemptUpdate.count === 0) return;
 
-      await tx.payment.update({
-        where: { id: prepared.paymentId },
+      await tx.payment.updateMany({
+        where: { id: prepared.paymentId, status: PaymentStatus.PENDING, provider: prepared.provider },
         data: {
           status: PaymentStatus.FAILED,
           failedAt: new Date(),
@@ -1196,7 +1214,7 @@ export class PaymentService {
     const failureMessage = verified.message ?? 'VNPay reported failed payment';
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.paymentAttempt.updateMany({
+      const attemptUpdate = await tx.paymentAttempt.updateMany({
         where: {
           id: attempt.id,
           status: {
@@ -1212,11 +1230,13 @@ export class PaymentService {
           failureMessage,
         },
       });
+      if (attemptUpdate.count === 0) return;
 
       await tx.payment.updateMany({
         where: {
           id: attempt.paymentId,
           status: PaymentStatus.PENDING,
+          provider: attempt.provider,
         },
         data: {
           status: PaymentStatus.FAILED,
