@@ -7,7 +7,7 @@
 import dotenv from "dotenv";
 dotenv.config();   // Load .env trước khi Prisma đọc
 
-import { defineConfig, env } from "prisma/config";
+import { defineConfig } from "prisma/config";
 
 export default defineConfig({
   schema: "./prisma/schema.prisma",
@@ -15,7 +15,7 @@ export default defineConfig({
   datasource: {
     // CLI dùng DIRECT_URL (non-pooler) cho migrations
     // PrismaClient runtime dùng DATABASE_URL (pooler) qua PrismaPg adapter
-    url: env("DIRECT_URL"),
+    url: process.env.DIRECT_URL, // Only database commands require a connection.
   },
 
   migrations: {
