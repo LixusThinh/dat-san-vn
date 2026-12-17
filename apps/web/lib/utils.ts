@@ -1,3 +1,4 @@
+import { venueSlotStartUtc } from '@dat-san-vn/types';
 import type { FieldSize, SportType } from "@dat-san-vn/types";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
@@ -68,9 +69,9 @@ export function formatVietnamDateParam(value: Date = new Date()) {
 function extractTimeParts(value: string | Date) {
   if (value instanceof Date) {
     return {
-      hours: value.getHours(),
-      minutes: value.getMinutes(),
-      seconds: value.getSeconds(),
+      hours: value.getUTCHours(),
+      minutes: value.getUTCMinutes(),
+      seconds: value.getUTCSeconds(),
     };
   }
 
@@ -115,21 +116,12 @@ export function formatTimeRange(start: string | Date, end: string | Date) {
   return `${formatTimeLabel(start)} - ${formatTimeLabel(end)}`;
 }
 
-export function combineDateAndTime(
-  dateValue: string | Date,
-  timeValue: string | Date,
-) {
-  const date =
-    dateValue instanceof Date ? new Date(dateValue) : new Date(dateValue);
-  const time = extractTimeParts(timeValue);
-
-  if (Number.isNaN(date.getTime()) || !time) {
+export function combineDateAndTime(dateValue: string | Date, timeValue: string | Date) {
+  try {
+    return venueSlotStartUtc(dateValue, timeValue).toISOString();
+  } catch {
     return null;
   }
-
-  const combined = new Date(date);
-  combined.setHours(time.hours, time.minutes, time.seconds ?? 0, 0);
-  return combined.toISOString();
 }
 
 export function isMoreThanHoursAway(dateTime: string | Date, hours: number) {

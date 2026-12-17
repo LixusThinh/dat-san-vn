@@ -160,3 +160,4 @@ export interface FieldSummary {
   sportType: SportType;
   size: FieldSize;
 }
+export { venueSlotStartUtc } from './venue-slot-time';

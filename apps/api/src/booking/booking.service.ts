@@ -29,6 +29,7 @@ import {
   getVietnamDayRangeFromDateString,
   type VietnamDayRange,
 } from '../common/helpers/vietnam-day-range.helper.js';
+import { venueSlotStartUtc } from '@dat-san-vn/types';
 import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 
 interface ManagedBookingFilters {
@@ -954,15 +955,7 @@ export class BookingService {
       );
     }
 
-    const start = new Date(firstSlot.date);
-    start.setHours(
-      firstSlot.startTime.getHours(),
-      firstSlot.startTime.getMinutes(),
-      firstSlot.startTime.getSeconds(),
-      0,
-    );
-
-    return start;
+    return venueSlotStartUtc(firstSlot.date, firstSlot.startTime);
   }
 
   private getRefundPercent(bookingStart: Date) {
